@@ -8,9 +8,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Override INFRA_DIR explicitly when your workspace layout differs.
 INFRA_DIR="${INFRA_DIR:-$ROOT_DIR/../v6-infrastructure-sh}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-TESTED_INFRA_COMMIT="${V6_TESTED_INFRA_COMMIT:-3133deb74a30fe34617d69d94628bbff38c71869}"
-TESTED_VERSION_VANTAGE6="${V6_TESTED_VERSION_VANTAGE6:-4.14.0}"
-TESTED_INFRA_IMAGE_TAG="${V6_TESTED_INFRA_IMAGE_TAG:-4.14.0-rc8}"
+TESTED_INFRA_COMMIT="${V6_TESTED_INFRA_COMMIT:-a485cf66998d8d19a46d17fa544066f826139e10}"
+TESTED_VERSION_VANTAGE6="${V6_TESTED_VERSION_VANTAGE6:-4.16.0}"
+TESTED_INFRA_IMAGE_TAG="${V6_TESTED_INFRA_IMAGE_TAG:-4.16.0@sha256:c8567e255f78d6475bb3f80b20da6df4c9eeb8a470576e4b946a6de3b6d754b3}"
 MIN_PYTHON_MAJOR=3
 MIN_PYTHON_MINOR=10
 
@@ -28,11 +28,6 @@ STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC="${STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC
 DOCKER_LOCAL_DEPS_DIR="$ROOT_DIR/.docker-local-deps-${IMAGE_TAG}"
 REGISTRY_CONTAINER_NAME="v6-local-registry-meta-${REGISTRY_PORT}"
 REGISTRY_STARTED=false
-HOST_ARCH="$(uname -m)"
-DOCKER_REGISTRY_WAS_SET=false
-if [ "${DOCKER_REGISTRY+x}" = x ]; then
-  DOCKER_REGISTRY_WAS_SET=true
-fi
 
 if [[ "$PYTHON_BIN" != */* ]]; then
   RESOLVED_PYTHON_BIN="$(command -v "$PYTHON_BIN" || true)"
@@ -140,9 +135,6 @@ EOF
     echo "[meta-smoke] advisory: V6_NODE_IMAGE_TAG=${V6_NODE_IMAGE_TAG:-unset} but the tested baseline used ${TESTED_INFRA_IMAGE_TAG}" >&2
   fi
 
-  if [ "${V6_UI_IMAGE_TAG:-}" != "$TESTED_INFRA_IMAGE_TAG" ]; then
-    echo "[meta-smoke] advisory: V6_UI_IMAGE_TAG=${V6_UI_IMAGE_TAG:-unset} but the tested baseline used ${TESTED_INFRA_IMAGE_TAG}" >&2
-  fi
 }
 
 TMP_DIR="$(mktemp -d)"
@@ -151,27 +143,27 @@ NODES_ENV="$TMP_DIR/nodes.env"
 DATA_MANIFEST_PATH="${V6_DATA_MANIFEST_PATH:-$TMP_DIR/run_manifest.json}"
 RESULT_ARTIFACT="${V6_RESULT_ARTIFACT:-}"
 BOOTSTRAP_ENV_DIR="$TMP_DIR/meta-smoke-env"
-PYTHON_INTERPRETER="$PYTHON_BIN"
-VENV_PATH="$PYTHON_ENV_ROOT"
+PYTHON_INTERPRETER="${V6_INFRA_PYTHON:-python3.13}"
+VENV_PATH="${V6_INFRA_VENV:-$INFRA_DIR/infrastructure/venv}"
 NODES_CONFIG="$NODES_ENV"
 COLLABORATION_NAME="$COLLAB_NAME"
 ENVIRONMENT="${ENVIRONMENT:-CI}"
 UI_ENABLED="${UI_ENABLED:-false}"
-SERVER_URL="${SERVER_URL:-http://host.docker.internal}"
+SERVER_URL="${SERVER_URL:-http://localhost:5070}"
 DOCKER_REGISTRY="${DOCKER_REGISTRY:-}"
 STRICT_DATA_CHECKS="${STRICT_DATA_CHECKS:-true}"
-V6_SERVER_IMAGE_NAME="${V6_SERVER_IMAGE_NAME:-server-lite}"
-V6_SERVER_IMAGE_TAG="${V6_SERVER_IMAGE_TAG:-4.14.0-rc8}"
-V6_NODE_IMAGE_NAME="${V6_NODE_IMAGE_NAME:-node-lite}"
-V6_NODE_IMAGE_TAG="${V6_NODE_IMAGE_TAG:-4.14.0-rc8}"
+V6_SERVER_IMAGE_NAME="${V6_SERVER_IMAGE_NAME:-server}"
+V6_SERVER_IMAGE_TAG="${V6_SERVER_IMAGE_TAG:-4.16.0@sha256:c8567e255f78d6475bb3f80b20da6df4c9eeb8a470576e4b946a6de3b6d754b3}"
+V6_NODE_IMAGE_NAME="${V6_NODE_IMAGE_NAME:-node}"
+V6_NODE_IMAGE_TAG="${V6_NODE_IMAGE_TAG:-4.16.0@sha256:c8567e255f78d6475bb3f80b20da6df4c9eeb8a470576e4b946a6de3b6d754b3}"
 V6_UI_IMAGE_NAME="${V6_UI_IMAGE_NAME:-ui}"
-V6_UI_IMAGE_TAG="${V6_UI_IMAGE_TAG:-4.14.0-rc8}"
+V6_UI_IMAGE_TAG="${V6_UI_IMAGE_TAG:-4.16.0@sha256:2d8ccba4546549c771c83c9b7dace23d08bd5cfd54c05a775746578d5cf12411}"
 trap 'set +e; cd "$INFRA_DIR/infrastructure" && ENVIRONMENT="$ENVIRONMENT" UI_ENABLED="$UI_ENABLED" NODES_CONFIG="$NODES_CONFIG" COLLABORATION_NAME="$COLLABORATION_NAME" PYTHON_INTERPRETER="$PYTHON_INTERPRETER" VENV_PATH="$VENV_PATH" SERVER_URL="$SERVER_URL" DOCKER_REGISTRY="$DOCKER_REGISTRY" STRICT_DATA_CHECKS="$STRICT_DATA_CHECKS" ./infra.sh down >/dev/null 2>&1 || true; if [ "$REGISTRY_STARTED" = true ]; then docker rm -f "$REGISTRY_CONTAINER_NAME" >/dev/null 2>&1 || true; fi; rm -rf "$TMP_DIR" "$DOCKER_LOCAL_DEPS_DIR"' EXIT
 
-SERVER_SOURCE_IMAGE="${V6_SERVER_SOURCE_IMAGE:-ghcr.io/mdw-nl/vantage6/infrastructure/server-lite:4.14.0-rc8}"
-NODE_SOURCE_IMAGE="${V6_NODE_SOURCE_IMAGE:-ghcr.io/mdw-nl/vantage6/infrastructure/node-lite:4.14.0-rc8}"
-UI_SOURCE_IMAGE="${V6_UI_SOURCE_IMAGE:-ghcr.io/mdw-nl/vantage6/infrastructure/ui:4.14.0-rc8}"
-INFRA_SOURCE_PLATFORM="${V6_INFRA_SOURCE_PLATFORM:-linux/amd64}"
+SERVER_SOURCE_IMAGE="${V6_SERVER_SOURCE_IMAGE:-ghcr.io/vantage6/infrastructure/server:4.16.0@sha256:c8567e255f78d6475bb3f80b20da6df4c9eeb8a470576e4b946a6de3b6d754b3}"
+NODE_SOURCE_IMAGE="${V6_NODE_SOURCE_IMAGE:-ghcr.io/vantage6/infrastructure/node:4.16.0@sha256:c8567e255f78d6475bb3f80b20da6df4c9eeb8a470576e4b946a6de3b6d754b3}"
+UI_SOURCE_IMAGE="${V6_UI_SOURCE_IMAGE:-ghcr.io/vantage6/infrastructure/ui:4.16.0@sha256:2d8ccba4546549c771c83c9b7dace23d08bd5cfd54c05a775746578d5cf12411}"
+INFRA_SOURCE_PLATFORM="${V6_INFRA_SOURCE_PLATFORM:-}"
 MIRROR_INFRA_IMAGES="${V6_MIRROR_INFRA_IMAGES:-false}"
 
 python_has_smoke_dependencies() {
@@ -195,19 +187,6 @@ ensure_python_ready() {
     bash "$ROOT_DIR/scripts/ci/bootstrap_meta_env.sh" "$BOOTSTRAP_ENV_DIR"
   PYTHON_BIN="$BOOTSTRAP_ENV_DIR/bin/python"
   PYTHON_ENV_ROOT="$BOOTSTRAP_ENV_DIR"
-  PYTHON_INTERPRETER="$PYTHON_BIN"
-  VENV_PATH="$PYTHON_ENV_ROOT"
-}
-
-host_requires_amd64_override() {
-  case "$HOST_ARCH" in
-    x86_64|amd64)
-      return 1
-      ;;
-    *)
-      return 0
-      ;;
-  esac
 }
 
 is_localhost_registry() {
@@ -231,7 +210,7 @@ docker_image_exists() {
 pull_infra_source_image() {
   local image_ref="$1"
 
-  if host_requires_amd64_override; then
+  if [ -n "$INFRA_SOURCE_PLATFORM" ]; then
     echo "[meta-smoke] pulling infra source image with platform ${INFRA_SOURCE_PLATFORM}: $image_ref"
     docker pull --platform "$INFRA_SOURCE_PLATFORM" "$image_ref"
   else
@@ -329,23 +308,21 @@ set +a
 
 warn_if_version_drift
 
-PYTHON_INTERPRETER="$PYTHON_BIN"
-VENV_PATH="$PYTHON_ENV_ROOT"
+PYTHON_INTERPRETER="${V6_INFRA_PYTHON:-python3.13}"
+VENV_PATH="${V6_INFRA_VENV:-$INFRA_DIR/infrastructure/venv}"
 NODES_CONFIG="$NODES_ENV"
 COLLABORATION_NAME="$COLLAB_NAME"
 ENVIRONMENT="${ENVIRONMENT:-CI}"
 UI_ENABLED="${UI_ENABLED:-false}"
-SERVER_URL="${SERVER_URL:-http://host.docker.internal}"
-if [ "$DOCKER_REGISTRY_WAS_SET" = false ]; then
-  DOCKER_REGISTRY="localhost:${REGISTRY_PORT}/v6infra"
-fi
+SERVER_URL="${SERVER_URL:-http://localhost:5070}"
+export ALLOWED_ALGORITHMS="${ALLOWED_ALGORITHMS:-^localhost:${REGISTRY_PORT}/strata-fit-v6-meta-algo(:.*)?$}"
 STRICT_DATA_CHECKS="${STRICT_DATA_CHECKS:-true}"
 
 echo "[meta-smoke] ensuring local registry on port ${REGISTRY_PORT}"
 if docker ps --format '{{.Ports}}' | grep -q ":${REGISTRY_PORT}->5000/tcp"; then
   echo "[meta-smoke] reusing existing registry bound to port ${REGISTRY_PORT}"
 else
-  docker run -d --restart unless-stopped -p "${REGISTRY_PORT}:5000" --name "$REGISTRY_CONTAINER_NAME" registry:2 >/dev/null
+  docker run -d --restart unless-stopped -p "127.0.0.1:${REGISTRY_PORT}:5000" --name "$REGISTRY_CONTAINER_NAME" registry:3@sha256:66d78699d82f4e3d727920a71d4eea2fca96629a9179a92e3e5374c93283fdf5 >/dev/null
   REGISTRY_STARTED=true
 fi
 
