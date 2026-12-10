@@ -7,9 +7,10 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 # Install the runtime dependencies the meta-algorithm imports directly.
-RUN pip install --no-cache-dir \
+# Scientific package versions are fixed by constraints.txt (Gate 01 reference environment).
+RUN pip install --no-cache-dir -c constraints.txt \
     dynaconf \
-    numpy==1.26.0 \
+    numpy \
     pandas \
     pydantic \
     PyJWT \

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_DIR="${1:-}"
-PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3}}"
+PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3.11}}"
 V6_FEDERATED_CORE_PACKAGE_SPEC="${V6_FEDERATED_CORE_PACKAGE_SPEC:-v6-federated-algo-core-py @ https://github.com/mdw-nl/v6-federated-algo-core-v6/archive/c29dd63f40c6e3997a0865cb0cbc81dd9ce02a60.tar.gz}"
 STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC="${STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC:-strata-fit-v6-data-validator-py @ https://github.com/strata-fit/strata-fit-data-schema/archive/c77d319b6539bdc48314738981b5bde478d2bacd.tar.gz}"
 
@@ -54,14 +54,14 @@ rm -rf "$ENV_DIR"
 
 # Install explicitly managed dependencies first, then the editable package, so
 # the final environment can be checked deterministically.
-"$ENV_DIR/bin/python" -m pip install \
-  pandas numpy==1.26.0 scipy scikit-learn \
+"$ENV_DIR/bin/python" -m pip install -c "$ROOT_DIR/constraints.txt" \
+  pandas numpy scipy scikit-learn \
   dynaconf pytest pytest-mock requests PyJWT pydantic \
   "vantage6-client==4.16.0"
 "$ENV_DIR/bin/python" -m pip install --no-deps \
   "$V6_FEDERATED_CORE_PACKAGE_SPEC" \
   "$STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC"
-"$ENV_DIR/bin/python" -m pip install joblib threadpoolctl
+"$ENV_DIR/bin/python" -m pip install -c "$ROOT_DIR/constraints.txt" joblib threadpoolctl
 "$ENV_DIR/bin/python" -m pip install --no-deps -e "$ROOT_DIR"
 "$ENV_DIR/bin/python" - <<'PY'
 import dynaconf

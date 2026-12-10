@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 ARTIFACT_DIR="${ARTIFACT_DIR:-$ROOT_DIR/ARTIFACTS/validation}"
 VALIDATION_ENV_DIR="${V6_VALIDATION_ENV_DIR:-/tmp/strata-meta-validation-${RUN_ID}}"
-PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3}}"
+PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3.11}}"
 
 mkdir -p "$ARTIFACT_DIR/scenarios"
 echo "$RUN_ID" > "$ARTIFACT_DIR/run_id.txt"

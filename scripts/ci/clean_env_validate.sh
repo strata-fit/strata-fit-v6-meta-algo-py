@@ -6,7 +6,7 @@ RUN_ID="${RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)}"
 ARTIFACT_DIR="${ARTIFACT_DIR:-$ROOT_DIR/ARTIFACTS/validation}"
 LANE_FILE="$ARTIFACT_DIR/clean_env_lane.json"
 ENV_DIR="/tmp/strata-meta-clean-${RUN_ID}"
-PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3}}"
+PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3.11}}"
 
 mkdir -p "$ARTIFACT_DIR"
 start_epoch="$(date +%s)"
