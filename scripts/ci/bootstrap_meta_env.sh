@@ -57,7 +57,7 @@ rm -rf "$ENV_DIR"
 "$ENV_DIR/bin/python" -m pip install \
   pandas numpy==1.26.0 scipy scikit-learn \
   dynaconf pytest pytest-mock requests PyJWT pydantic \
-  "vantage6-client==4.14.0"
+  "vantage6-client==4.16.0"
 "$ENV_DIR/bin/python" -m pip install --no-deps \
   "$V6_FEDERATED_CORE_PACKAGE_SPEC" \
   "$STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC"

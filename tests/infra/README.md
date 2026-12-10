@@ -36,8 +36,8 @@ git pull
 For the meta-algo baseline, the tested CI lane used:
 
 - `v6-infrastructure-sh` commit `3133deb74a30fe34617d69d94628bbff38c71869`
-- `VERSION_VANTAGE6=4.14.0`
-- `server-lite`, `node-lite`, and `ui` image tag `4.14.0-rc8`
+- `VERSION_VANTAGE6=4.16.0`
+- official `ghcr.io/vantage6/infrastructure` `server`/`node`/`ui` images `4.16.0`, pinned by digest (see `config.env`); MDW `*-lite` 4.14.0-rc images are historical only
 
 Local runs on different revisions are allowed, but treat them as drift from the
 tested baseline and expect more debugging if behavior changes.

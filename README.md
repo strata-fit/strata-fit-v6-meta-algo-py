@@ -139,7 +139,7 @@ Before the quick start:
 - if that repo is not checked out at `../v6-infrastructure-sh`, set `INFRA_DIR` explicitly
 - ensure Docker is running
 - ensure `PYTHON_BIN` points to a usable interpreter when you are not using the CI scripts; if it lacks the smoke dependencies, the wrapper bootstraps a disposable `/tmp` env
-- for closest parity, use the tested harness commit `3133deb74a30fe34617d69d94628bbff38c71869`, `VERSION_VANTAGE6=4.14.0`, and infra image tag `4.14.0-rc8`
+- runtime: official Vantage6 4.16.0 images (`ghcr.io/vantage6/infrastructure/{server,node}`, digest-pinned in `tests/infra/config.env`) with the harness `runtime/v6-4.16.0` branch; the harness CLI runs in its own Python 3.13 venv (`V6_INFRA_PYTHON`), the algorithm and test driver stay on Python 3.11. The former 4.14.0 / `4.14.0-rc8` MDW images are historical and must not be used
 
 Example setup when the harness lives elsewhere:
 
