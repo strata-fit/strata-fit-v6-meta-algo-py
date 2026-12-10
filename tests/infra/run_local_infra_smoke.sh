@@ -135,9 +135,6 @@ EOF
     echo "[meta-smoke] advisory: V6_NODE_IMAGE_TAG=${V6_NODE_IMAGE_TAG:-unset} but the tested baseline used ${TESTED_INFRA_IMAGE_TAG}" >&2
   fi
 
-  if [ "${V6_UI_IMAGE_TAG:-}" != "$TESTED_INFRA_IMAGE_TAG" ]; then
-    echo "[meta-smoke] advisory: V6_UI_IMAGE_TAG=${V6_UI_IMAGE_TAG:-unset} but the tested baseline used ${TESTED_INFRA_IMAGE_TAG}" >&2
-  fi
 }
 
 TMP_DIR="$(mktemp -d)"
@@ -152,7 +149,7 @@ NODES_CONFIG="$NODES_ENV"
 COLLABORATION_NAME="$COLLAB_NAME"
 ENVIRONMENT="${ENVIRONMENT:-CI}"
 UI_ENABLED="${UI_ENABLED:-false}"
-SERVER_URL="${SERVER_URL:-http://host.docker.internal}"
+SERVER_URL="${SERVER_URL:-http://localhost:5070}"
 DOCKER_REGISTRY="${DOCKER_REGISTRY:-}"
 STRICT_DATA_CHECKS="${STRICT_DATA_CHECKS:-true}"
 V6_SERVER_IMAGE_NAME="${V6_SERVER_IMAGE_NAME:-server}"
@@ -317,7 +314,7 @@ NODES_CONFIG="$NODES_ENV"
 COLLABORATION_NAME="$COLLAB_NAME"
 ENVIRONMENT="${ENVIRONMENT:-CI}"
 UI_ENABLED="${UI_ENABLED:-false}"
-SERVER_URL="${SERVER_URL:-http://host.docker.internal}"
+SERVER_URL="${SERVER_URL:-http://localhost:5070}"
 export ALLOWED_ALGORITHMS="${ALLOWED_ALGORITHMS:-^localhost:${REGISTRY_PORT}/strata-fit-v6-meta-algo(:.*)?$}"
 STRICT_DATA_CHECKS="${STRICT_DATA_CHECKS:-true}"
 
