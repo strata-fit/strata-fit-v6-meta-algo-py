@@ -14,20 +14,6 @@ def _load_dataframe(dataset_path: str | Path) -> pd.DataFrame:
     return pd.read_csv(Path(dataset_path))
 
 
-def validate_partial_frame(
-    df: pd.DataFrame,
-    *,
-    model_name: Optional[str] = None,
-    client: Any = None,
-) -> Dict[str, Any]:
-    return run_partial_method(
-        "validate_partial",
-        df=df,
-        raw_input={"model_name": model_name},
-        client=client,
-    )
-
-
 def imputation_compute_partial_frame(
     df: pd.DataFrame,
     *,
@@ -366,19 +352,6 @@ def cox_risk_group_summary_imputed_frame(
         },
         client=client,
     )
-
-
-@run_context(input_uris="dataset_path", output_uris="output_path", named_arguments=["model_name"])
-def validate_partial(
-    dataset_path: str | Path,
-    model_name: Optional[str] = None,
-    output_path: str | Path | None = None,
-) -> Dict[str, Any]:
-    result = normalize_payload(
-        validate_partial_frame(_load_dataframe(dataset_path), model_name=model_name)
-    )
-    write_output(output_path, result)
-    return result
 
 
 @run_context(

@@ -24,7 +24,6 @@ IMAGE_REPO="localhost:${REGISTRY_PORT}/strata-fit-v6-meta-algo"
 IMAGE_TAG="${V6_ALGO_TAG:-local}"
 IMAGE="${IMAGE_REPO}:${IMAGE_TAG}"
 V6_FEDERATED_CORE_PACKAGE_SPEC="${V6_FEDERATED_CORE_PACKAGE_SPEC:-v6-federated-algo-core-py @ https://github.com/mdw-nl/v6-federated-algo-core-v6/archive/c29dd63f40c6e3997a0865cb0cbc81dd9ce02a60.tar.gz}"
-STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC="${STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC:-strata-fit-v6-data-validator-py @ https://github.com/strata-fit/strata-fit-data-schema/archive/c77d319b6539bdc48314738981b5bde478d2bacd.tar.gz}"
 DOCKER_LOCAL_DEPS_DIR="$ROOT_DIR/.docker-local-deps-${IMAGE_TAG}"
 REGISTRY_CONTAINER_NAME="v6-local-registry-meta-${REGISTRY_PORT}"
 REGISTRY_STARTED=false
@@ -375,10 +374,8 @@ if [ "$SKIP_BUILD_PUSH" = "true" ]; then
 else
   echo "[meta-smoke] building and pushing algorithm image: $IMAGE"
   cd "$ROOT_DIR"
-  DOCKER_STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC="$(prepare_docker_package_spec "data validator" "$STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC")"
   DOCKER_V6_FEDERATED_CORE_PACKAGE_SPEC="$(prepare_docker_package_spec "federated core" "$V6_FEDERATED_CORE_PACKAGE_SPEC")"
   docker build \
-    --build-arg "STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC=$DOCKER_STRATA_FIT_DATA_VALIDATOR_PACKAGE_SPEC" \
     --build-arg "V6_FEDERATED_CORE_PACKAGE_SPEC=$DOCKER_V6_FEDERATED_CORE_PACKAGE_SPEC" \
     -t "$IMAGE" .
   docker push "$IMAGE"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from strata_fit_v6_meta_algo_py import run_local_meta_algorithm
 
@@ -37,22 +38,22 @@ def test_legacy_sklearn_linear_arguments_supported() -> None:
     assert result["final_result"]["model_attributes"]["coef_"]
 
 
-def test_validation_results_are_returned() -> None:
-    result = run_local_meta_algorithm(
-        _build_uniform_datasets(),
-        columns=["x1", "x2"],
-        run_validation=True,
-        model_name="PatientData",
-        imputation_strategy="mean",
-        final_model="sklearn_linear",
-        final_model_config={
-            "predictors": ["x1", "x2"],
-            "outcome": "outcome",
-            "n_local_iterations": 10,
-        },
-    )
-    assert len(result["validation"]) == 3
-    assert "validation_passed" in result["validation"][0]
+def test_requesting_validation_fails_clearly() -> None:
+    # Validation is the responsibility of the STRATA-FIT data validator; a
+    # caller that still asks for it must not silently get an unvalidated run.
+    with pytest.raises(ValueError, match="run_validation is no longer supported"):
+        run_local_meta_algorithm(
+            _build_uniform_datasets(),
+            columns=["x1", "x2"],
+            run_validation=True,
+            imputation_strategy="mean",
+            final_model="sklearn_linear",
+            final_model_config={
+                "predictors": ["x1", "x2"],
+                "outcome": "outcome",
+                "n_local_iterations": 10,
+            },
+        )
 
 
 def test_cox_handles_low_event_threshold() -> None:
@@ -137,7 +138,7 @@ def test_survival_bundle_contains_incidence_prevalence_cox_and_risk_groups() -> 
 
     final_result = result["final_result"]
     assert result["final_model"] == "survival_bundle"
-    assert {"definition", "incidence", "prevalence", "cox", "risk_stratification", "validation", "imputation", "metadata"} <= set(final_result)
+    assert {"definition", "incidence", "prevalence", "cox", "risk_stratification", "imputation", "metadata"} <= set(final_result)
     assert isinstance(final_result["incidence"]["series"], list)
     assert isinstance(final_result["prevalence"]["series"], list)
     assert isinstance(final_result["cox"]["coefficients"], list)

@@ -33,8 +33,6 @@ def test_meta_raw_stratafit_cox_end_to_end(tmp_path: Path) -> None:
     result = run_local_meta_algorithm(
         _load_datasets(tmp_path),
         columns=IMPUTATION_COLUMNS,
-        run_validation=True,
-        model_name="PatientData",
         imputation_strategy="mean",
         final_model="cox",
         final_model_config={
@@ -49,8 +47,6 @@ def test_meta_raw_stratafit_cox_end_to_end(tmp_path: Path) -> None:
 
     final_result = result["final_result"]
     assert result["final_model"] == "cox"
-    assert len(result["validation"]) == 3
-    assert all(item["validation_passed"] for item in result["validation"])
     assert "model" in final_result
     assert final_result["included_organizations"]
 
@@ -59,8 +55,6 @@ def test_meta_raw_stratafit_km_end_to_end(tmp_path: Path) -> None:
     result = run_local_meta_algorithm(
         _load_datasets(tmp_path),
         columns=IMPUTATION_COLUMNS,
-        run_validation=True,
-        model_name="PatientData",
         imputation_strategy="mean",
         final_model="km",
         final_model_config={
@@ -70,8 +64,6 @@ def test_meta_raw_stratafit_km_end_to_end(tmp_path: Path) -> None:
 
     final_result = result["final_result"]
     assert result["final_model"] == "km"
-    assert len(result["validation"]) == 3
-    assert all(item["validation_passed"] for item in result["validation"])
 
     km_curve = pd.read_json(StringIO(final_result["km_curve"]))
     assert not km_curve.empty
@@ -82,8 +74,6 @@ def test_meta_raw_stratafit_survival_bundle_end_to_end(tmp_path: Path) -> None:
     result = run_local_meta_algorithm(
         _load_small_datasets(tmp_path),
         columns=IMPUTATION_COLUMNS,
-        run_validation=True,
-        model_name="PatientData",
         imputation_strategy="mean",
         final_model="survival_bundle",
         final_model_config={
@@ -102,8 +92,6 @@ def test_meta_raw_stratafit_survival_bundle_end_to_end(tmp_path: Path) -> None:
 
     final_result = result["final_result"]
     assert result["final_model"] == "survival_bundle"
-    assert len(result["validation"]) == 3
-    assert all(item["validation_passed"] for item in result["validation"])
     assert final_result["definition"]["id"] == "d2t_ra_v2026_selected_v1"
     assert isinstance(final_result["incidence"]["series"], list)
     assert isinstance(final_result["prevalence"]["series"], list)

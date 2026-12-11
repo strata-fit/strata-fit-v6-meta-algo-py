@@ -1,6 +1,27 @@
 # strata-fit-v6-meta-algo-py
 
-Standalone STRATA-FIT v6 meta-algorithm container for federated validation, imputation, and final-model orchestration.
+Standalone STRATA-FIT v6 meta-algorithm container for federated imputation and final-model orchestration.
+
+Data validation is not part of this algorithm. Each node's dataset is validated
+against the STRATA-FIT data schema by the STRATA-FIT data validator
+(`strata-fit-data-schema`: `datavalgen` locally, task method `validate_data`
+federated) before an analysis is run. The meta-algorithm only checks the inputs
+its own calculations need and fails with a clear error otherwise.
+
+Intended workflow:
+
+1. The data steward validates the node dataset locally with `datavalgen`
+   (STRATA-FIT plugin from `strata-fit-data-schema`).
+2. The researcher runs the federated validator task (`validate_data`) on the
+   same collaboration, organisations and database label, and proceeds only if
+   every node passed.
+3. The researcher runs this meta-algorithm on the same, unchanged files.
+
+The inputs `run_validation` and `model_name` and the output `validation` were
+removed. `run_validation=True` fails with a clear error, because the federated
+runtime silently drops unknown task arguments. Callers such as the dashboard
+must stop sending `run_validation`, run `validate_data` as a separate task and
+show its result there (not implemented here).
 
 ## Runtime
 
@@ -26,7 +47,6 @@ input_ = {
     "method": "main",
     "kwargs": {
         "columns": ["DAS28", "CRP", "HAQ"],
-        "run_validation": True,
         "imputation_strategy": "mean",
         "final_model": "sklearn_linear",
         "final_model_config": {
@@ -60,7 +80,6 @@ km_config = {
 
 Pure-Python local execution is available through `run_local_meta_algorithm(...)`. The in-process client preserves the same task fan-out contract used in federated execution, including the partial method names:
 
-- `validate_partial`
 - `imputation_compute_partial`
 - `impute_and_train_sklearn_linear`
 - `cox_get_unique_event_times_imputed`
@@ -174,9 +193,6 @@ the non-Docker lanes as well, so `stress_matrix.py` and the report step do not
 depend on the host `python3` package set.
 The bootstrap helpers auto-select a runnable Python `>=3.10` when the shell's
 default `python3` is older than the project requires.
-The bootstrap smoke check follows the meta-algorithm import path (`central` /
-`methods`) rather than the validator package root, because the pinned validator
-artifact still exposes legacy Vantage6 helper imports at package-import time.
 
 Manual validation quick start:
 

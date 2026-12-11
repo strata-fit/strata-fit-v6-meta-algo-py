@@ -230,8 +230,6 @@ def _build_linear_input(
         "method": "main",
         "kwargs": {
             "columns": imputation_columns,
-            "run_validation": True,
-            "model_name": "PatientData",
             "imputation_strategy": imputation_strategy,
             "final_model": "sklearn_linear",
             "organizations": org_ids,
@@ -252,8 +250,6 @@ def _build_cox_input(
         "method": "main",
         "kwargs": {
             "columns": imputation_columns,
-            "run_validation": True,
-            "model_name": "PatientData",
             "imputation_strategy": imputation_strategy,
             "final_model": "cox",
             "organizations": org_ids,
@@ -274,8 +270,6 @@ def _build_km_input(
         "method": "main",
         "kwargs": {
             "columns": imputation_columns,
-            "run_validation": True,
-            "model_name": "PatientData",
             "imputation_strategy": imputation_strategy,
             "final_model": "km",
             "organizations": org_ids,
@@ -296,8 +290,6 @@ def _build_survival_bundle_input(
         "method": "main",
         "kwargs": {
             "columns": imputation_columns,
-            "run_validation": True,
-            "model_name": "PatientData",
             "imputation_strategy": imputation_strategy,
             "final_model": "survival_bundle",
             "organizations": org_ids,
@@ -324,16 +316,13 @@ def _assert_survival_bundle_equal(mock_result: dict[str, Any], infra_result: dic
     """Every field of the in-process and Vantage6 bundle must agree.
 
     Organisation ids differ by construction (in-process ids are 0..n-1) and
-    are not compared. The per-node validation summaries carry no node id and
-    arrive in result order, so they are compared as a sorted list. Numbers
-    must agree to 1e-9 (summation order only). All mismatches are reported.
+    are not compared. Numbers must agree to 1e-9 (summation order only).
+    All mismatches are reported.
     """
     ignored = ("organization", "organisations")
 
     def canonical(result: dict[str, Any]) -> dict[str, Any]:
-        final = dict(result["final_result"])
-        if isinstance(final.get("validation"), list):
-            final["validation"] = sorted(final["validation"], key=lambda item: json.dumps(item, sort_keys=True))
+        final = result["final_result"]
         return {k: v for k, v in _numeric_leaves(final).items() if not any(i in k for i in ignored)}
 
     mock, infra = canonical(mock_result), canonical(infra_result)
@@ -373,7 +362,6 @@ def _build_mock_reference(
         out["sklearn_linear"] = run_local_meta_algorithm(
             datasets,
             columns=imputation_columns,
-            run_validation=True,
             imputation_strategy=imputation_strategy,
             final_model="sklearn_linear",
             final_model_config=model_configs["sklearn_linear"],
@@ -382,7 +370,6 @@ def _build_mock_reference(
         out["cox"] = run_local_meta_algorithm(
             datasets,
             columns=imputation_columns,
-            run_validation=True,
             imputation_strategy=imputation_strategy,
             final_model="cox",
             final_model_config=model_configs["cox"],
@@ -391,7 +378,6 @@ def _build_mock_reference(
         out["km"] = run_local_meta_algorithm(
             datasets,
             columns=imputation_columns,
-            run_validation=True,
             imputation_strategy=imputation_strategy,
             final_model="km",
             final_model_config=model_configs["km"],
@@ -400,7 +386,6 @@ def _build_mock_reference(
         out["survival_bundle"] = run_local_meta_algorithm(
             datasets,
             columns=imputation_columns,
-            run_validation=True,
             imputation_strategy=imputation_strategy,
             final_model="survival_bundle",
             final_model_config=model_configs["survival_bundle"],

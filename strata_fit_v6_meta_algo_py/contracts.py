@@ -66,8 +66,6 @@ class SurvivalBundleFinalConfig(BaseModel):
 class MetaCentralInput(BaseModel):
     columns: List[str] = Field(min_length=1)
     organizations: Optional[List[int]] = None
-    model_name: Optional[str] = None
-    run_validation: bool = True
     imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
     # MICE only: number of chained-equation iterations (sklearn ``max_iter``).
     imputation_max_iter: int = Field(default=5, ge=1)
@@ -77,21 +75,9 @@ class MetaCentralInput(BaseModel):
 
 class MetaCentralOutput(BaseModel):
     organizations: List[int]
-    validation: List[Dict[str, Any]] = Field(default_factory=list)
     imputation_metrics: Dict[str, Any]
     final_model: FinalModelEnum
     final_result: Dict[str, Any]
-
-
-class ValidatePartialInput(BaseModel):
-    model_name: Optional[str] = None
-
-
-class ValidatePartialOutput(BaseModel):
-    total_rows: int
-    total_errors: int
-    error_rate_per_row: float
-    validation_passed: bool
 
 
 class ImputationComputePartialInput(BaseModel):

@@ -34,7 +34,6 @@ PYTHON_BOOTSTRAP="$PYTHON_BOOTSTRAP" \
   bash "$ROOT_DIR/scripts/ci/bootstrap_meta_env.sh" "$ENV_DIR"
 
 "$ENV_DIR/bin/python" - <<'PY'
-import dynaconf
 import strata_fit_v6_meta_algo_py
 from strata_fit_v6_meta_algo_py import central as meta_central
 from strata_fit_v6_meta_algo_py import methods as meta_methods

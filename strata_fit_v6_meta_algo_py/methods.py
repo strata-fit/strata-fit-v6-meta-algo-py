@@ -1,9 +1,7 @@
 import math
-import os
 import warnings
 from importlib import import_module
 from inspect import Parameter, signature
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
@@ -56,8 +54,6 @@ from .contracts import (
     PrevalenceByYearImputedOutput,
     SklearnLinearFinalConfig,
     SurvivalBundleFinalConfig,
-    ValidatePartialInput,
-    ValidatePartialOutput,
 )
 from .cox import (
     ComputeSummedZInput as CoxComputeSummedZInput,
@@ -70,23 +66,6 @@ from .cox import (
     perform_iteration_handler as cox_perform_iteration_handler,
 )
 
-
-def _bootstrap_validator_config_path() -> None:
-    # The validator package reads CONFIG_PATH at import-time via Dynaconf. In
-    # algorithm containers the working directory is not the project root, so
-    # default "config/" lookup can fail unless we point to the installed package.
-    if os.getenv("CONFIG_PATH"):
-        return
-    try:
-        import config as validator_config_pkg
-    except Exception:
-        return
-
-    config_dir = Path(validator_config_pkg.__file__).resolve().parent
-    os.environ["CONFIG_PATH"] = str(config_dir)
-
-
-_bootstrap_validator_config_path()
 
 from .imputation import ImputationStrategyEnum, STRATEGY_REGISTRY, fit_mice_model, require_imputable_columns
 from .log import info, warn
@@ -103,7 +82,6 @@ from .preprocessing import (
     strata_fit_data_to_cox_input,
     strata_fit_data_to_km_input,
 )
-from .validator import load_data_models_from_settings, validate_csv
 
 LARGE_VALUE_WARNING_THRESHOLD = 10.0
 MINIMUM_ORGANIZATIONS = 1
@@ -298,29 +276,6 @@ def _train_local_sklearn_linear(
         if hasattr(model, key)
     }
     return {"model_attributes": model_attributes, "size": int(X.shape[0])}
-
-
-def validate_partial_handler(
-    data: ValidatePartialInput,
-    context: Optional[MethodContext] = None,
-) -> Dict[str, Any]:
-    if context is None:
-        raise RuntimeError("Method context is required for validate_partial")
-
-    df = _get_dataframe(context)
-    models = load_data_models_from_settings()
-    target = data.model_name or next(iter(models.keys()))
-    model = models[target]
-
-    _, errors = validate_csv(df, model)
-    total_rows = len(df.index)
-    total_errors = len(errors)
-    return {
-        "total_rows": total_rows,
-        "total_errors": total_errors,
-        "error_rate_per_row": (total_errors / total_rows) if total_rows else 0.0,
-        "validation_passed": total_errors == 0,
-    }
 
 
 def imputation_compute_partial_handler(
@@ -1716,12 +1671,6 @@ def central_handler(
     strategy = _coerce_strategy(data.imputation_strategy)
     runner = TaskRunner(client)
 
-    validate_step = WorkflowStepSpec(
-        name="validate",
-        method="validate_partial",
-        input_model=ValidatePartialInput,
-        output_model=ValidatePartialOutput,
-    )
     impute_step = WorkflowStepSpec(
         name="imputation-compute",
         method="imputation_compute_partial",
@@ -1735,13 +1684,7 @@ def central_handler(
         output_model=ImputeAndTrainSklearnLinearOutput,
     )
 
-    results: Dict[str, Any] = {"organizations": org_ids, "validation": []}
-    if data.run_validation:
-        results["validation"] = runner.run(
-            validate_step,
-            {"model_name": data.model_name},
-            org_ids,
-        )
+    results: Dict[str, Any] = {"organizations": org_ids}
 
     require_imputable_columns(data.columns)
     if strategy == ImputationStrategyEnum.MICE_IMPUTER:
@@ -1819,7 +1762,6 @@ def central_handler(
             global_metrics=global_metrics,
             strategy=strategy,
         )
-        results["final_result"]["validation"] = results["validation"]
         results["final_result"]["imputation"] = global_metrics
     else:
         raise DataContractError(f"Unsupported final model: {data.final_model}")
@@ -1835,12 +1777,6 @@ METHOD_REGISTRY = MethodRegistry(
             input_model=MetaCentralInput,
             output_model=MetaCentralOutput,
             handler=central_handler,
-        ),
-        MethodSpec(
-            name="validate_partial",
-            input_model=ValidatePartialInput,
-            output_model=ValidatePartialOutput,
-            handler=validate_partial_handler,
         ),
         MethodSpec(
             name="imputation_compute_partial",
