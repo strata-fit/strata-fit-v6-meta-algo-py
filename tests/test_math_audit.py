@@ -223,6 +223,13 @@ def test_fractional_year_is_not_coded_as_reference_group() -> None:
         derive_paper_cox_covariates(pd.DataFrame(row))
 
 
+def test_diagnosis_year_after_last_category_is_rejected() -> None:
+    # G01-09: 2025 matched no year indicator, i.e. the < 2006 reference group.
+    row = {"Sex": [1.0], "RF_positivity": [0.0], "anti_CCP": [0.0], "Year_diagnosis": [2025.0]}
+    with pytest.raises(ValueError, match="after 2024"):
+        derive_paper_cox_covariates(pd.DataFrame(row))
+
+
 def test_categorical_columns_cannot_be_imputed() -> None:
     from strata_fit_v6_meta_algo_py.imputation import require_imputable_columns
 

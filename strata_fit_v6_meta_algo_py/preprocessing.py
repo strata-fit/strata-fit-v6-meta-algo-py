@@ -496,6 +496,14 @@ def derive_paper_cox_covariates(df: pd.DataFrame) -> pd.DataFrame:
     for values, name in ((sex, "Sex"), (rf, "RF_positivity"), (anti_ccp, "anti_CCP")):
         _require_codes(values, name, allowed={0.0, 1.0})
     _require_codes(year, "Year_diagnosis")
+    # The categories end at 2024. A later year matches no indicator and would
+    # be counted in the < 2006 reference group (G01-09); bounds are a
+    # clinical decision, so fail instead of guessing a category.
+    if (year > 2024).any():
+        raise ValueError(
+            "Year_diagnosis after 2024 is outside the defined Cox categories "
+            "(<2006, 2006-2010, 2011-2015, 2016-2024)"
+        )
     out["Sex_Female"] = np.where(sex.isna(), np.nan, (sex == 1).astype(float))
     missing = (
         out["_serology_missing_original"].fillna(False).astype(bool)
