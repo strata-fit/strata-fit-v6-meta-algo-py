@@ -333,10 +333,7 @@ def main() -> None:
                 node_count=args.node_count,
                 patients_per_node=args.patients_per_node,
                 seed=args.seed,
-                missingness_profile=data_profile.get("missingness_profile", "baseline"),
-                event_profile=data_profile.get("event_profile", "adequate"),
-                signal_profile=data_profile.get("signal_profile", "strong"),
-                site_heterogeneity=bool(data_profile.get("site_heterogeneity", False)),
+                **data_profile,
             ),
         )
         for path in paths:

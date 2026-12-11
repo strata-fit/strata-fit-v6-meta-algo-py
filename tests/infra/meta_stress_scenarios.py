@@ -59,6 +59,7 @@ def _scenario(
     event_profile: str = "adequate",
     signal_profile: str = "strong",
     site_heterogeneity: bool = False,
+    data_options: dict[str, Any] | None = None,
     model_configs: dict[str, dict[str, Any]] | None = None,
     infra: bool = False,
     expected: str = "positive",
@@ -67,6 +68,7 @@ def _scenario(
         "sklearn_linear": _linear_config(["Age_diagnosis", "DAS28", "CRP", "HAQ"]),
         "cox": _cox_config(COX_EXPL_VARS),
         "km": _km_config(),
+        "survival_bundle": {"horizons_months": [12, 24, 60]},
     }
     if model_configs:
         configs.update(model_configs)
@@ -83,6 +85,8 @@ def _scenario(
             "event_profile": event_profile,
             "signal_profile": signal_profile,
             "site_heterogeneity": site_heterogeneity,
+            # Further SyntheticConfig fields (G01-14 generator options).
+            **(data_options or {}),
         },
         "model_configs": configs,
         "infra": infra,
@@ -234,6 +238,26 @@ SCENARIOS: list[dict[str, Any]] = [
         models=["sklearn_linear"],
         seed=20260328,
         imputation_strategy="mice",
+    ),
+    # Gate 02: whole survival bundle with MICE on the stress data whose
+    # pooled analysis is checked against independent references in
+    # evidence/g02/results/e2e (scenario B).
+    _scenario(
+        name="survival_bundle_mice_stress",
+        node_count=3,
+        patients_per_node=80,
+        models=["survival_bundle"],
+        seed=20261501,
+        imputation_strategy="mice",
+        missingness_profile="high",
+        site_heterogeneity=True,
+        data_options={
+            "latent_model": "ph",
+            "covariate_missingness": 0.15,
+            "diagnosis_years": (1998, 2022),
+            "missing_on_event_visits": True,
+            "site_baseline_hazard_ratios": (0.5, 1.0, 2.0),
+        },
     ),
 ]
 
