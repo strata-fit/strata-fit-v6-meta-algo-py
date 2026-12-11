@@ -208,16 +208,27 @@ def audit_categorical_encoding() -> Dict[str, Any]:
     return derive_paper_cox_covariates(imputed_row).to_dict(orient="records")[0]
 
 
-@pytest.mark.xfail(strict=True, reason="E1: fractional Sex is silently coded as male")
+# Gate 02 (G01-06): the fix rejects such values with an error, which is
+# stricter than the original assertions (not coded as male / not coded as
+# the reference group), so the tests now expect the error.
+
 def test_fractional_sex_is_not_coded_as_male() -> None:
-    assert audit_categorical_encoding()["Sex_Female"] != 0.0
+    with pytest.raises(ValueError, match="Sex"):
+        audit_categorical_encoding()
 
 
-@pytest.mark.xfail(strict=True, reason="E1: fractional year is silently coded as the <2006 reference group")
 def test_fractional_year_is_not_coded_as_reference_group() -> None:
-    row = audit_categorical_encoding()
-    year_flags = [row[f"Diagnosis_year_{span}"] for span in ("2006_2010", "2011_2015", "2016_2024")]
-    assert any(flag != 0.0 for flag in year_flags)
+    row = {"Sex": [1.0], "RF_positivity": [0.0], "anti_CCP": [0.0], "Year_diagnosis": [2010.4]}
+    with pytest.raises(ValueError, match="Year_diagnosis"):
+        derive_paper_cox_covariates(pd.DataFrame(row))
+
+
+def test_categorical_columns_cannot_be_imputed() -> None:
+    from strata_fit_v6_meta_algo_py.imputation import require_imputable_columns
+
+    with pytest.raises(ValueError, match="Sex"):
+        require_imputable_columns(["DAS28", "Sex", "Year_diagnosis"])
+    require_imputable_columns(["DAS28", "CRP", "HAQ", "Pat_global", "Ph_global", "Pain", "eq5d"])
 
 
 # =============================================================================

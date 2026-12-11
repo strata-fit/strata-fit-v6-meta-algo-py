@@ -88,7 +88,7 @@ def _bootstrap_validator_config_path() -> None:
 
 _bootstrap_validator_config_path()
 
-from .imputation import ImputationStrategyEnum, STRATEGY_REGISTRY, fit_mice_model
+from .imputation import ImputationStrategyEnum, STRATEGY_REGISTRY, fit_mice_model, require_imputable_columns
 from .log import info, warn
 from .preprocessing import (
     DEFAULT_EVENT_DEFINITION,
@@ -1734,6 +1734,7 @@ def central_handler(
             org_ids,
         )
 
+    require_imputable_columns(data.columns)
     if strategy == ImputationStrategyEnum.MICE_IMPUTER:
         # Iterative federated MICE: 1 + imputation_max_iter * len(columns) rounds.
         global_metrics = fit_mice_model(

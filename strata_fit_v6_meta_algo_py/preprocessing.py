@@ -472,6 +472,20 @@ def strata_fit_data_to_cox_input(
     return cox_df[selected]
 
 
+def _require_codes(values: pd.Series, name: str, *, allowed: set[float] | None = None) -> None:
+    """Fail on values that are not valid category codes (missing is allowed).
+
+    A fractional or unknown code (e.g. Sex 2/3 after mean imputation) would
+    otherwise be coded silently as one of the categories.
+    """
+    present = values.dropna()
+    invalid = present[~present.isin(allowed)] if allowed is not None else present[present % 1 != 0]
+    if not invalid.empty:
+        raise ValueError(
+            f"{name} has values that are not valid category codes: {sorted(invalid.unique().tolist())[:5]}"
+        )
+
+
 def derive_paper_cox_covariates(df: pd.DataFrame) -> pd.DataFrame:
     """Add the pre-specified categorical Cox contrasts as numeric indicators."""
     out = df.copy()
@@ -479,6 +493,9 @@ def derive_paper_cox_covariates(df: pd.DataFrame) -> pd.DataFrame:
     rf = _safe_numeric(out["RF_positivity"])
     anti_ccp = _safe_numeric(out["anti_CCP"])
     year = _safe_numeric(out["Year_diagnosis"])
+    for values, name in ((sex, "Sex"), (rf, "RF_positivity"), (anti_ccp, "anti_CCP")):
+        _require_codes(values, name, allowed={0.0, 1.0})
+    _require_codes(year, "Year_diagnosis")
     out["Sex_Female"] = np.where(sex.isna(), np.nan, (sex == 1).astype(float))
     missing = (
         out["_serology_missing_original"].fillna(False).astype(bool)

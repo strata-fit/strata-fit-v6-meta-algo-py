@@ -8,6 +8,33 @@ import numpy as np
 import pandas as pd
 
 
+# STRATA-FIT schema columns that must not be imputed as continuous values:
+# binary or categorical codes, integer counts and dates, treatment indicators
+# and doses whose missing value means "not prescribed", identifiers and
+# time. Imputing them produces values such as Sex 2/3 or tsDMARD exposure
+# where none was recorded (G01-06). Which further columns may be imputed,
+# and how, is method decision M-11. Columns outside the schema (generic
+# use of the algorithm) are not restricted here.
+NON_IMPUTABLE_COLUMNS = frozenset(
+    {
+        "pat_ID", "Visit_months_from_diagnosis", "Age_diagnosis", "Sex",
+        "RF_positivity", "anti_CCP", "ESR", "SJC28", "TJC28",
+        "csDMARD1", "csDMARD2", "csDMARD3", "conc_MTX_dose",
+        "N_prev_csDMARD", "bDMARD", "N_prev_bDMARD", "tsDMARD", "N_prev_tsDMARD",
+        "GC", "GC_type", "GC_dose", "Year_diagnosis", "month_diagnosis",
+        "Symptom_duration",
+    }
+)
+
+
+def require_imputable_columns(columns: List[str]) -> None:
+    rejected = sorted(set(columns) & NON_IMPUTABLE_COLUMNS)
+    if rejected:
+        raise ValueError(
+            f"These columns cannot be imputed as continuous variables: {rejected}"
+        )
+
+
 class ImputationStrategyEnum(str, Enum):
     MEAN_IMPUTER = "mean"
     MICE_IMPUTER = "mice"
