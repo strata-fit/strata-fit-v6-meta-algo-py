@@ -500,6 +500,17 @@ def fit_mice_model(
     """
     # Round 0: global means for the initial fill + visiting order
     sum_results = run_partial({})
+    # META-ALGO (Gate 02, G01-02): a column with no observed value on any node
+    # has no initial mean and cannot be imputed; fail instead of filling 0.
+    unobserved = [
+        column
+        for column in columns
+        if sum(int(node.get(column, {}).get("count", 0)) for node in sum_results) == 0
+    ]
+    if unobserved:
+        raise ValueError(
+            f"Cannot impute columns without any observed value on any node: {unobserved}"
+        )
     imputer = MiceImputer()
     max_rounds = max_iter or DEFAULT_MICE_MAX_ITER
     # Visit the columns in ascending order of missingness (like sklearn).

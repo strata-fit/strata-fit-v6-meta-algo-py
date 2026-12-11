@@ -81,3 +81,16 @@ def test_removed_strategies_are_rejected(strategy: str) -> None:
 
     with pytest.raises(ValueError):
         _coerce_strategy(strategy)
+
+
+def test_mice_rejects_a_column_without_observed_values() -> None:
+    from strata_fit_v6_meta_algo_py.imputation import MiceImputer, fit_mice_model
+
+    nodes = [frame.assign(CRP=np.nan) for frame in heterogeneous_nodes()]
+    imputer = MiceImputer()
+    with pytest.raises(ValueError, match="CRP"):
+        fit_mice_model(
+            lambda state: [imputer.compute(node, COLUMNS, global_state=state) for node in nodes],
+            columns=COLUMNS,
+            max_iter=1,
+        )
