@@ -133,6 +133,15 @@ def _build_imputation_model_config(
 
 @register_imputation_strategy(ImputationStrategyEnum.MEAN_IMPUTER)
 class MeanImputer(ImputationStrategy):
+    """Fill missing values with the pooled mean of the observed values.
+
+    Node payload: per column, the sum and the number of OBSERVED values
+    (visit level, the same statistics as round 0 of federated MICE). Nothing
+    patient-level leaves the node. Central: mean = total sum / total count.
+    A column with no observed value on any node has no mean (NaN); its
+    missing values then stay missing instead of becoming a plausible number.
+    """
+
     def compute(
         self,
         df: pd.DataFrame,
@@ -140,7 +149,11 @@ class MeanImputer(ImputationStrategy):
         global_state: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         del global_state
-        return _grouped_rows(df, columns, reducer="mean").to_dict()
+        sums = get_local_sums(df, columns)
+        return {
+            "sum": {column: float(sums[column]["sum"]) for column in columns},
+            "count": {column: int(sums[column]["count"]) for column in columns},
+        }
 
     def aggregate(
         self,
@@ -149,20 +162,12 @@ class MeanImputer(ImputationStrategy):
         global_means: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
         del global_means
-        metrics = _stack_metric_rows(node_metrics)
-        if metrics.empty:
-            return _single_row_metric({column: 0.0 for column in columns})
-
-        weights = pd.to_numeric(metrics.get("n"), errors="coerce").fillna(0.0)
-        total_weight = float(weights.sum())
-        aggregated: Dict[str, float] = {}
+        means: Dict[str, float] = {}
         for column in columns:
-            series = pd.to_numeric(metrics.get(column), errors="coerce")
-            if series is None or total_weight <= 0.0 or series.dropna().empty:
-                aggregated[column] = 0.0
-                continue
-            aggregated[column] = float((series.fillna(0.0) * weights).sum() / total_weight)
-        return _single_row_metric(aggregated)
+            total = sum(float(node["sum"][column]) for node in node_metrics)
+            count = sum(int(node["count"][column]) for node in node_metrics)
+            means[column] = total / count if count > 0 else float("nan")
+        return _single_row_metric(means)
 
     def impute(self, df: pd.DataFrame, global_metric: Dict[str, Any]) -> Dict[str, Any]:
         impute_values = _extract_scalar_metric(global_metric, list(df.columns))

@@ -164,14 +164,12 @@ def audit_mean_imputation(values: List[float]) -> Dict[str, Any]:
     }
 
 
-@pytest.mark.xfail(strict=True, reason="B1: mean aggregate weights by all visits and counts missing as 0")
 @pytest.mark.parametrize("case", list(MEAN_CASES))
 def test_mean_imputation_equals_observed_mean(case: str) -> None:
     result = audit_mean_imputation(MEAN_CASES[case])
     assert result["actual_mean"] == pytest.approx(result["observed_mean"])
 
 
-@pytest.mark.xfail(strict=True, reason="P1: node payload contains patient IDs and per-patient rows")
 def test_mean_imputation_payload_is_node_level_only() -> None:
     # Dropping the pat_ID column alone is not enough: any per-patient row
     # (e.g. one mean and visit count per patient) is still patient-level data.
@@ -184,7 +182,6 @@ def test_mean_imputation_payload_is_node_level_only() -> None:
         assert len(list(values)) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="B1: a variable with no observed values gets mean 0 instead of NaN")
 def test_mean_of_all_missing_variable_is_undefined() -> None:
     # If nothing is observed anywhere there is no mean. Returning 0.0 would
     # silently impute every value as zero (e.g. DAS28 = 0, i.e. remission).
