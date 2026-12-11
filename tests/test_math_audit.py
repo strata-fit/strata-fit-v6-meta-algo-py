@@ -343,7 +343,6 @@ def audit_one_iteration() -> Dict[str, Any]:
     }
 
 
-@pytest.mark.xfail(strict=True, reason="B3: AIC/SE use the previous iteration's risk sets")
 def test_aic_is_evaluated_at_returned_beta() -> None:
     result = audit_one_iteration()
     assert result["reported_aic"] == pytest.approx(result["reference_aic_at_reported_beta"], rel=1e-6)

@@ -1048,7 +1048,14 @@ def _run_cox_with_imputation(
     aliased: List[int] | None = None
     estimable = np.ones(n_covs, dtype=bool)
 
-    for _ in range(max_iterations):
+    # Each round evaluates the derivatives at the current beta; a Newton step
+    # follows unless the previous step was already within tolerance or the
+    # step budget is used up. The last evaluation is therefore always at the
+    # beta that is returned, so SE, log-likelihood and AIC describe that
+    # estimate (as in R coxph), converged or not.
+    converged = False
+    delta = math.inf
+    for iteration in range(max_iterations + 1):
         results = runner.run(
             iter_step,
             {
@@ -1094,18 +1101,21 @@ def _run_cox_with_imputation(
             if not estimable.any():
                 break
 
-        beta_old = beta.copy()
-        beta[estimable] = beta_old[estimable] - np.linalg.solve(
+        if delta <= tolerance:
+            converged = True
+            info("Betas have settled; optimization converged")
+            break
+        if iteration == max_iterations:
+            break
+
+        step = np.linalg.solve(
             secondary_derivative[np.ix_(estimable, estimable)],
             primary_derivative[estimable],
         )
-
-        delta = float(np.max(np.abs(beta - beta_old)))
+        beta[estimable] = beta[estimable] - step
+        delta = float(np.max(np.abs(step)))
         if math.isnan(delta):
             warn("Optimization update produced NaN delta; stopping iterations")
-            break
-        if delta <= tolerance:
-            info("Betas have settled; optimization converged")
             break
 
     # Inference for the estimable terms only; non-estimable terms get no
@@ -1198,7 +1208,7 @@ def _run_cox_with_imputation(
         "n_observations": n_observations,
         "n_events": int(aggregated_time_events["freq"].sum()),
         "log_likelihood": log_likelihood,
-        "converged": bool("delta" in locals() and delta <= tolerance),
+        "converged": converged,
         "warnings": warnings_,
     }
 

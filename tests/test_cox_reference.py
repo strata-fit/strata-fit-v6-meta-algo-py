@@ -146,7 +146,6 @@ def test_federated_equals_pooled_and_is_node_order_invariant() -> None:
         assert a["standard_error"] == pytest.approx(b["standard_error"], abs=1e-10)
 
 
-@pytest.mark.xfail(strict=True, reason="G01-05: SE and AIC evaluated at the previous iterate")
 def test_inference_is_evaluated_at_the_returned_coefficients() -> None:
     """One Newton step only: a deliberately non-converged fit.
 
