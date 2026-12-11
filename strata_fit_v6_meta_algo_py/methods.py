@@ -8,7 +8,6 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
-from scipy.linalg import solve
 from scipy.stats import chi2, norm
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.linear_model import LogisticRegression
@@ -65,6 +64,7 @@ from .cox import (
     GetUniqueEventTimesInput as CoxGetUniqueEventTimesInput,
     PerformIterationInput as CoxPerformIterationInput,
     compute_derivatives,
+    find_non_estimable_terms,
     compute_summed_z_handler as cox_compute_summed_z_handler,
     get_unique_event_times_handler as cox_get_unique_event_times_handler,
     perform_iteration_handler as cox_perform_iteration_handler,
@@ -850,14 +850,6 @@ def _aggregate_sklearn_linear_models(partials: List[Dict[str, Any]]) -> Dict[str
     return aggregated
 
 
-def _safe_inverse(matrix: np.ndarray) -> np.ndarray:
-    try:
-        return np.linalg.inv(matrix)
-    except np.linalg.LinAlgError:
-        warn("Matrix inversion failed; using pseudo-inverse")
-        return np.linalg.pinv(matrix)
-
-
 def _compute_log_likelihood(
     z_sum: pd.Series,
     beta: np.ndarray,
@@ -1041,6 +1033,11 @@ def _run_cox_with_imputation(
     beta = np.zeros(n_covs, dtype=float)
     secondary_derivative = -np.eye(n_covs, dtype=float)
     summed_agg1 = np.zeros(len(unique_time_events), dtype=float)
+    # Terms that cannot be estimated stay at 0 and are reported as such
+    # (decided once, from the information at beta = 0; see
+    # find_non_estimable_terms). Newton steps use the estimable terms only.
+    aliased: List[int] | None = None
+    estimable = np.ones(n_covs, dtype=bool)
 
     for _ in range(max_iterations):
         results = runner.run(
@@ -1081,11 +1078,17 @@ def _run_cox_with_imputation(
             z_sum=z_sum,
         )
 
+        if aliased is None:
+            aliased = find_non_estimable_terms(-secondary_derivative)
+            estimable[aliased] = False
+            if not estimable.any():
+                break
+
         beta_old = beta.copy()
-        try:
-            beta = beta_old - solve(secondary_derivative, primary_derivative)
-        except np.linalg.LinAlgError:
-            beta = beta_old - _safe_inverse(secondary_derivative).dot(primary_derivative)
+        beta[estimable] = beta_old[estimable] - np.linalg.solve(
+            secondary_derivative[np.ix_(estimable, estimable)],
+            primary_derivative[estimable],
+        )
 
         delta = float(np.max(np.abs(beta - beta_old)))
         if math.isnan(delta):
@@ -1095,21 +1098,18 @@ def _run_cox_with_imputation(
             info("Betas have settled; optimization converged")
             break
 
-    fisher = _safe_inverse(-secondary_derivative)
-    s_errors = np.sqrt(np.clip(np.diag(fisher), a_min=0.0, a_max=None))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        zvalues = np.divide(
-            beta,
-            s_errors,
-            out=np.zeros_like(beta, dtype=float),
-            where=s_errors > 0,
-        )
+    # Inference for the estimable terms only; non-estimable terms get no
+    # standard error, z or p (R reports NA).
+    information = -secondary_derivative[np.ix_(estimable, estimable)]
+    s_errors = np.full(n_covs, np.nan)
+    s_errors[estimable] = np.sqrt(np.diag(np.linalg.inv(information)))
+    zvalues = beta / s_errors
     pvalues = 2.0 * norm.sf(np.abs(zvalues))
 
     table = pd.DataFrame(
         {
-            "Coef": np.around(beta, 5),
-            "Exp(coef)": np.around(np.exp(beta), 5),
+            "Coef": np.around(np.where(estimable, beta, np.nan), 5),
+            "Exp(coef)": np.around(np.where(estimable, np.exp(beta), np.nan), 5),
             "SE": np.around(s_errors, 5),
             "Var": config.expl_vars,
             "Z": zvalues,
@@ -1119,9 +1119,10 @@ def _run_cox_with_imputation(
     table["lower_CI"] = np.around(np.exp(table["Coef"] - 1.96 * table["SE"]), 5)
     table["upper_CI"] = np.around(np.exp(table["Coef"] + 1.96 * table["SE"]), 5)
 
-    information = -secondary_derivative
-    wald_statistic = float(beta @ information @ beta)
-    overall_p_value = float(chi2.sf(wald_statistic, len(beta)))
+    n_estimable = int(estimable.sum())
+    beta_estimable = beta[estimable]
+    wald_statistic = float(beta_estimable @ information @ beta_estimable)
+    overall_p_value = float(chi2.sf(wald_statistic, n_estimable)) if n_estimable else None
 
     try:
         log_likelihood = _compute_log_likelihood(
@@ -1132,12 +1133,17 @@ def _run_cox_with_imputation(
         )
         if math.isnan(log_likelihood) or math.isinf(log_likelihood):
             raise ValueError(f"Invalid log-likelihood: {log_likelihood}")
-        aic = float(-2.0 * log_likelihood + 2.0 * len(beta))
+        aic = float(-2.0 * log_likelihood + 2.0 * n_estimable)
     except (ValueError, FloatingPointError):
         aic = float("nan")
 
-    warnings_: List[str] = []
-    for covariate, row in table.iterrows():
+    warnings_: List[str] = [
+        f"Covariate '{config.expl_vars[k]}' is not estimable (no variation, or a linear "
+        "combination of other covariates, e.g. an empty reference category); it is "
+        "excluded from the model."
+        for k in (aliased or [])
+    ]
+    for covariate, row in table[estimable].iterrows():
         coef = float(row["Coef"])
         se = float(row["SE"])
         if (
@@ -1160,19 +1166,25 @@ def _run_cox_with_imputation(
             {
                 "variable": variable,
                 **_cox_term_metadata(variable),
-                "coef": float(row["Coef"]),
-                "hazard_ratio": float(row["Exp(coef)"]),
-                "standard_error": float(row["SE"]),
-                "z_value": float(row["Z"]),
-                "p_value": float(row["p-value"]),
-                "lower_ci": float(row["lower_CI"]),
-                "upper_ci": float(row["upper_CI"]),
+                "estimable": bool(is_estimable),
+                **{
+                    key: float(row[column]) if is_estimable else None
+                    for key, column in (
+                        ("coef", "Coef"),
+                        ("hazard_ratio", "Exp(coef)"),
+                        ("standard_error", "SE"),
+                        ("z_value", "Z"),
+                        ("p_value", "p-value"),
+                        ("lower_ci", "lower_CI"),
+                        ("upper_ci", "upper_CI"),
+                    )
+                },
             }
-            for variable, row in table.iterrows()
+            for (variable, row), is_estimable in zip(table.iterrows(), estimable)
         ],
         "overall_p_value": overall_p_value,
         "aic": aic,
-        "degrees_of_freedom": int(len(beta)),
+        "degrees_of_freedom": n_estimable,
         "converged": bool("delta" in locals() and delta <= tolerance),
         "warnings": warnings_,
     }
@@ -1680,7 +1692,9 @@ def _run_survival_bundle_with_imputation(
         client,
         cox.get("included_organizations", org_ids),
         config=config,
-        beta=[row["coef"] for row in cox.get("coefficients", [])],
+        # Non-estimable terms are not in the model: they contribute 0 to the
+        # linear predictor (as R predict.coxph does with NA coefficients).
+        beta=[row["coef"] if row["estimable"] else 0.0 for row in cox.get("coefficients", [])],
         global_metrics=global_metrics,
         strategy=strategy,
     )

@@ -107,16 +107,16 @@ def assert_model_matches(case: str, result: Dict[str, Any]) -> None:
     assert result["aic"] == pytest.approx(ref["aic"], abs=1e-6)
 
 
-G01_03 = pytest.mark.xfail(strict=True, reason="G01-03: non-estimable terms reported as numbers (pinv)")
+
 G01_04 = pytest.mark.xfail(strict=True, reason="G01-04: events and z-sums include rows dropped from risk sets")
 NEW_OUTPUTS = pytest.mark.xfail(strict=True, reason="G01-04: analysed n, events and log-likelihood not reported")
 ROUNDED_CI = pytest.mark.xfail(strict=True, reason="G02-01: CI computed from rounded coef/SE and z = 1.96")
 
 ESTIMATE_CASES = [
     "basic",
-    pytest.param("constant", marks=G01_03),
-    pytest.param("collinear", marks=G01_03),
-    pytest.param("empty_reference", marks=G01_03),
+    "constant",
+    "collinear",
+    "empty_reference",
     pytest.param("missing_covariate", marks=G01_04),
     "locally_constant",
 ]

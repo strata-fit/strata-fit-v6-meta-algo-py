@@ -85,6 +85,41 @@ def compute_derivatives(
     return primary_derivative, secondary_derivative
 
 
+ALIASING_TOLERANCE = 1e-9
+
+
+def find_non_estimable_terms(information: np.ndarray) -> List[int]:
+    """Return the indices of Cox terms that cannot be estimated.
+
+    ``information`` is the pooled observed information matrix (minus the
+    Hessian of the partial log-likelihood). Terms are examined in order, as R
+    ``coxph`` does: a term is non-estimable when the information left after
+    removing what the earlier estimable terms explain (the Schur-complement
+    pivot) is zero relative to its own information. This covers a constant
+    covariate, an exact linear combination of other covariates, and category
+    dummies whose reference group is empty.
+
+    The check is exact at any beta: v' I(beta) v is a positively weighted sum,
+    over event times, of the risk-set variance of v'x, so it is zero exactly
+    when v'x is constant within every risk set, whatever beta is.
+    """
+    estimable: List[int] = []
+    aliased: List[int] = []
+    for k in range(information.shape[0]):
+        own = float(information[k, k])
+        if own > 0.0 and estimable:
+            cross = information[np.ix_(estimable, [k])]
+            explained = float((cross.T @ np.linalg.solve(information[np.ix_(estimable, estimable)], cross)).item())
+            remaining = own - explained
+        else:
+            remaining = own
+        if own <= 0.0 or remaining <= ALIASING_TOLERANCE * own:
+            aliased.append(k)
+        else:
+            estimable.append(k)
+    return aliased
+
+
 def get_unique_event_times_handler(
     data: GetUniqueEventTimesInput,
     context: Optional[MethodContext] = None,
