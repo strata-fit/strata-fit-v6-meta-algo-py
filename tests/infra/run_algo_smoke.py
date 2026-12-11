@@ -100,9 +100,27 @@ def wait_for_terminal(client: Client, task_id: int, timeout_s: int) -> str:
             print(f"task {task_id} status: {current}")
             status = current
         if current in TERMINAL_STATUSES:
+            if current != "completed":
+                print_failed_run_logs(client, task_id)
             return current
         time.sleep(2)
     raise TimeoutError(f"Task {task_id} did not finish before timeout")
+
+
+def print_failed_run_logs(client: Client, task_id: int) -> None:
+    """Print the logs of a failed task and its failed child runs.
+
+    The infrastructure is torn down when the smoke run exits, so this is the
+    only place where the algorithm's traceback can still be read.
+    """
+    task_ids = [task_id] + [child["id"] for child in get_child_tasks(client, task_id)]
+    for current_id in task_ids:
+        for run in client.run.from_task(current_id).get("data", []):
+            if run.get("status") == "completed":
+                continue
+            log = (run.get("log") or "").splitlines()
+            print(f"--- task {current_id} run {run.get('id')} status {run.get('status')}: last {min(len(log), 80)} log lines")
+            print("\n".join(log[-80:]))
 
 
 def get_child_tasks(client: Client, parent_task_id: int) -> list[dict[str, Any]]:
