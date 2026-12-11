@@ -70,7 +70,9 @@ def test_federated_mice_matches_sklearn_ols(max_iter: int) -> None:
         estimator=LinearRegression(), max_iter=max_iter, tol=0.0, random_state=0
     ).fit_transform(pooled.to_numpy())
 
-    np.testing.assert_allclose(federated.to_numpy(), local, atol=1e-3, rtol=1e-3)
+    # Gate 02 (G01-16): tolerance 1e-6 absolute (was 1e-3); observed max 1.1e-8,
+    # from the 1e-6 ridge term of the federated solver.
+    np.testing.assert_allclose(federated.to_numpy(), local, atol=1e-6, rtol=0)
 
 
 def test_state_contains_full_sequence_and_order() -> None:
