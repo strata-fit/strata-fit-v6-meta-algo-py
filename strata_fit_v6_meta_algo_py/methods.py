@@ -1246,11 +1246,15 @@ def _run_km_with_imputation(
         }
         for _, row in km_df.iterrows()
     ]
+    # The KM estimate at 60 months exists only if follow-up reaches 60 months
+    # (the time grid holds every event and censoring time). Otherwise it is
+    # undefined (None), not 0 and not the value at the end of follow-up.
     five_year_points = [point for point in series if point["time_months"] <= 60.0]
+    follow_up_reaches_horizon = bool(series) and series[-1]["time_months"] >= 60.0
     five_year_cumulative_incidence = (
         float(five_year_points[-1]["cumulative_incidence"])
-        if five_year_points
-        else 0.0
+        if five_year_points and follow_up_reaches_horizon
+        else None
     )
 
     return {
@@ -1344,7 +1348,7 @@ def _run_prevalence_with_imputation(
 def _approximate_tertile_cutoffs(bin_edges: np.ndarray, counts: np.ndarray) -> list[float]:
     total = int(counts.sum())
     if total <= 0:
-        return [0.0, 0.0]
+        raise ValueError("Risk-score tertiles are undefined without any risk scores")
 
     thresholds = [total / 3.0, (2.0 * total) / 3.0]
     cutoffs: list[float] = []
@@ -1363,14 +1367,19 @@ def _km_cumulative_incidence_at_horizon(
     censor_time_counts: dict[float, int],
     count: int,
     horizon: int,
-) -> tuple[int, float]:
-    if count <= 0:
-        return 0, 0.0
+) -> tuple[int, float | None]:
+    """Events and KM cumulative incidence up to ``horizon`` months.
+
+    Undefined (None) for an empty group and when follow-up ends before the
+    horizon: the KM curve does not extend beyond the last observed time.
+    """
+    all_times = sorted({*event_time_counts.keys(), *censor_time_counts.keys()})
+    if count <= 0 or not all_times or float(all_times[-1]) < float(horizon):
+        return int(sum(v for t, v in event_time_counts.items() if float(t) <= float(horizon))), None
 
     survival = 1.0
     at_risk = float(count)
     cumulative_events = 0
-    all_times = sorted({*event_time_counts.keys(), *censor_time_counts.keys()})
     for time_point in all_times:
         if float(time_point) > float(horizon):
             break
@@ -1580,12 +1589,12 @@ def _run_definition_sensitivity(
         )
         latest_complete = prevalence_result.get("latest_complete_year_prevalence")
         series = prevalence_result.get("series", [])
-        mean_prevalence = float(np.mean([row["prevalence"] for row in series])) if series else 0.0
+        mean_prevalence = float(np.mean([row["prevalence"] for row in series])) if series else None
         summary_rows.append(
             {
                 "definition_id": definition_id,
                 "label": definition["label"],
-                "five_year_cumulative_incidence": km_result.get("five_year_cumulative_incidence", 0.0),
+                "five_year_cumulative_incidence": km_result["five_year_cumulative_incidence"],
                 "latest_complete_year_prevalence": float(latest_complete) if latest_complete is not None else None,
                 "mean_annual_prevalence": mean_prevalence,
             }
