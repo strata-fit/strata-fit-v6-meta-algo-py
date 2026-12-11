@@ -14,15 +14,18 @@ from .log import info, warn
 class GetUniqueEventTimesInput(BaseModel):
     time_col: str
     outcome_col: str
+    expl_vars: List[str] = Field(min_length=1)
     minimum_events: int = 10
 
 
 class GetUniqueEventTimesOutput(BaseModel):
     times: Optional[Dict[str, Dict[Any, Any]]] = None
+    n_observations: Optional[int] = None
     n_threshold_not_met: Optional[int] = None
 
 
 class ComputeSummedZInput(BaseModel):
+    time_col: str
     outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
 
@@ -33,6 +36,7 @@ class ComputeSummedZOutput(BaseModel):
 
 class PerformIterationInput(BaseModel):
     time_col: str
+    outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
     beta: List[float]
     unique_time_events: List[float]
@@ -49,6 +53,17 @@ def _get_dataframe(context: MethodContext) -> pd.DataFrame:
     if df is None:
         raise RuntimeError("Method context is missing the dataframe")
     return df
+
+
+def analysis_rows(df: pd.DataFrame, time_col: str, outcome_col: str, expl_vars: List[str]) -> pd.DataFrame:
+    """The Cox analysis population on this node.
+
+    Rows with a time, an outcome and every covariate (complete cases, as R's
+    default ``na.omit``). The event counts, the summed event covariates and
+    the risk sets are all computed from exactly these rows, so numerator and
+    denominator of the partial likelihood describe the same patients.
+    """
+    return df.dropna(subset=[time_col, outcome_col, *expl_vars])
 
 
 def compute_derivatives(
@@ -127,11 +142,13 @@ def get_unique_event_times_handler(
     if context is None:
         raise RuntimeError("Method context is required for get_unique_event_times")
 
-    df = _get_dataframe(context)
+    df = analysis_rows(_get_dataframe(context), data.time_col, data.outcome_col, data.expl_vars)
     client = context.meta.get("client")
 
     info("Computing unique event times")
-    if int(df[data.outcome_col].notnull().sum()) <= int(data.minimum_events):
+    # Small-node rule unchanged (rows, not events; decision M-10), but now
+    # counted on the analysis population.
+    if len(df.index) <= int(data.minimum_events):
         org_id = getattr(client, "organization_id", -1)
         warn("Sub-task skipped because the number of samples is too small")
         return {"n_threshold_not_met": int(org_id)}
@@ -140,7 +157,7 @@ def get_unique_event_times_handler(
     times = times.sort_values(by=data.time_col)[[data.time_col, data.outcome_col]]
     times["freq"] = times[data.outcome_col]
     times = times.drop(columns=data.outcome_col)
-    return {"times": times.to_dict()}
+    return {"times": times.to_dict(), "n_observations": int(len(df.index))}
 
 
 def compute_summed_z_handler(
@@ -150,7 +167,7 @@ def compute_summed_z_handler(
     if context is None:
         raise RuntimeError("Method context is required for compute_summed_z")
 
-    df = _get_dataframe(context)
+    df = analysis_rows(_get_dataframe(context), data.time_col, data.outcome_col, data.expl_vars)
     info("Computing summed z statistics")
     z_sum = df[df[data.outcome_col] == 1][data.expl_vars].sum().astype(float).to_dict()
     return {"sum": z_sum}
@@ -167,7 +184,7 @@ def perform_iteration_handler(
     info("Computing aggregates for the derivation of the partial likelihood")
 
     beta = np.asarray(data.beta, dtype=float)
-    working = df[[data.time_col, *data.expl_vars]].dropna(how="any")
+    working = analysis_rows(df, data.time_col, data.outcome_col, data.expl_vars)
     X = working[data.expl_vars].to_numpy(dtype=float)
     times = working[data.time_col].to_numpy(dtype=float)
 

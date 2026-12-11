@@ -124,6 +124,7 @@ class ImputeAndTrainSklearnLinearOutput(BaseModel):
 class CoxGetUniqueEventTimesImputedInput(BaseModel):
     time_col: str
     outcome_col: str
+    expl_vars: List[str] = Field(min_length=1)
     global_metrics: Dict[str, Any]
     imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
     minimum_events: int = 10
@@ -134,10 +135,12 @@ class CoxGetUniqueEventTimesImputedInput(BaseModel):
 
 class CoxGetUniqueEventTimesImputedOutput(BaseModel):
     times: Optional[Dict[str, Dict[Any, Any]]] = None
+    n_observations: Optional[int] = None
     n_threshold_not_met: Optional[int] = None
 
 
 class CoxComputeSummedZImputedInput(BaseModel):
+    time_col: str
     outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
     global_metrics: Dict[str, Any]
@@ -153,6 +156,7 @@ class CoxComputeSummedZImputedOutput(BaseModel):
 
 class CoxPerformIterationImputedInput(BaseModel):
     time_col: str
+    outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
     beta: List[float]
     unique_time_events: List[float]

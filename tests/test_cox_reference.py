@@ -108,8 +108,6 @@ def assert_model_matches(case: str, result: Dict[str, Any]) -> None:
 
 
 
-G01_04 = pytest.mark.xfail(strict=True, reason="G01-04: events and z-sums include rows dropped from risk sets")
-NEW_OUTPUTS = pytest.mark.xfail(strict=True, reason="G01-04: analysed n, events and log-likelihood not reported")
 ROUNDED_CI = pytest.mark.xfail(strict=True, reason="G02-01: CI computed from rounded coef/SE and z = 1.96")
 
 ESTIMATE_CASES = [
@@ -117,7 +115,7 @@ ESTIMATE_CASES = [
     "constant",
     "collinear",
     "empty_reference",
-    pytest.param("missing_covariate", marks=G01_04),
+    "missing_covariate",
     "locally_constant",
 ]
 
@@ -133,8 +131,7 @@ def test_federated_cox_confidence_intervals_match_r(case: str) -> None:
     assert_terms_match(case, fit(case), with_ci=True)
 
 
-@pytest.mark.parametrize("case", ["basic", "locally_constant"])
-@NEW_OUTPUTS
+@pytest.mark.parametrize("case", ["basic", "missing_covariate", "locally_constant"])
 def test_federated_cox_fit_statistics_match_r(case: str) -> None:
     assert_model_matches(case, fit(case))
 

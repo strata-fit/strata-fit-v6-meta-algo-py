@@ -386,7 +386,7 @@ def cox_get_unique_event_times_imputed_handler(
             imputed,
             time_col=data.time_col,
             outcome_col=data.outcome_col,
-            expl_vars=[],
+            expl_vars=data.expl_vars,
             event_definition=data.event_definition,
         )
 
@@ -397,6 +397,7 @@ def cox_get_unique_event_times_imputed_handler(
     cox_input = CoxGetUniqueEventTimesInput(
         time_col=data.time_col,
         outcome_col=data.outcome_col,
+        expl_vars=data.expl_vars,
         minimum_events=data.minimum_events,
     )
     return cox_get_unique_event_times_handler(cox_input, context=cox_context)
@@ -420,6 +421,7 @@ def cox_compute_summed_z_imputed_handler(
     if data.preprocess_raw_data:
         imputed = strata_fit_data_to_cox_input(
             imputed,
+            time_col=data.time_col,
             outcome_col=data.outcome_col,
             expl_vars=data.expl_vars,
             event_definition=data.event_definition,
@@ -430,6 +432,7 @@ def cox_compute_summed_z_imputed_handler(
         meta={"df": imputed},
     )
     cox_input = CoxComputeSummedZInput(
+        time_col=data.time_col,
         outcome_col=data.outcome_col,
         expl_vars=data.expl_vars,
     )
@@ -455,6 +458,7 @@ def cox_perform_iteration_imputed_handler(
         imputed = strata_fit_data_to_cox_input(
             imputed,
             time_col=data.time_col,
+            outcome_col=data.outcome_col,
             expl_vars=data.expl_vars,
             event_definition=data.event_definition,
         )
@@ -465,6 +469,7 @@ def cox_perform_iteration_imputed_handler(
     )
     cox_input = CoxPerformIterationInput(
         time_col=data.time_col,
+        outcome_col=data.outcome_col,
         expl_vars=data.expl_vars,
         beta=data.beta,
         unique_time_events=data.unique_time_events,
@@ -918,6 +923,7 @@ def _run_cox_with_imputation(
             {
                 "time_col": config.time_col,
                 "outcome_col": config.outcome_col,
+                "expl_vars": config.expl_vars,
                 "minimum_events": 10,
                 "global_metrics": global_metrics,
                 "imputation_strategy": strategy,
@@ -930,6 +936,7 @@ def _run_cox_with_imputation(
 
         unique_frames: List[pd.DataFrame] = []
         loop_excluded: List[int] = []
+        n_observations = 0
         for output in results:
             not_met = output.get("n_threshold_not_met")
             if not_met is not None:
@@ -939,6 +946,7 @@ def _run_cox_with_imputation(
                 loop_excluded.append(not_met)
                 continue
 
+            n_observations += int(output.get("n_observations") or 0)
             times = output.get("times")
             if times:
                 unique_frames.append(pd.DataFrame.from_dict(times))
@@ -1015,6 +1023,7 @@ def _run_cox_with_imputation(
     z_results = runner.run(
         summed_z_step,
         {
+            "time_col": config.time_col,
             "outcome_col": config.outcome_col,
             "expl_vars": config.expl_vars,
             "global_metrics": global_metrics,
@@ -1044,6 +1053,7 @@ def _run_cox_with_imputation(
             iter_step,
             {
                 "time_col": config.time_col,
+                "outcome_col": config.outcome_col,
                 "expl_vars": config.expl_vars,
                 "beta": beta.tolist(),
                 "unique_time_events": unique_time_events,
@@ -1185,6 +1195,9 @@ def _run_cox_with_imputation(
         "overall_p_value": overall_p_value,
         "aic": aic,
         "degrees_of_freedom": n_estimable,
+        "n_observations": n_observations,
+        "n_events": int(aggregated_time_events["freq"].sum()),
+        "log_likelihood": log_likelihood,
         "converged": bool("delta" in locals() and delta <= tolerance),
         "warnings": warnings_,
     }

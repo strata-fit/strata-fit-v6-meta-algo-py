@@ -248,7 +248,8 @@ def audit_derivatives() -> Dict[str, float]:
             node_payloads.append(
                 perform_iteration_handler(
                     PerformIterationInput(
-                        time_col="time", expl_vars=["x"], beta=beta.tolist(), unique_time_events=event_times
+                        time_col="time", outcome_col="event", expl_vars=["x"], beta=beta.tolist(),
+                        unique_time_events=event_times,
                     ),
                     context=MethodContext(method="audit", meta={"df": node_df}),
                 )
@@ -364,7 +365,7 @@ def audit_missing_covariate_events() -> Dict[str, int]:
 
     with contextlib.redirect_stdout(io.StringIO()):
         event_table = get_unique_event_times_handler(
-            GetUniqueEventTimesInput(time_col="time", outcome_col="event"),
+            GetUniqueEventTimesInput(time_col="time", outcome_col="event", expl_vars=["x"]),
             context=MethodContext(method="audit", meta={"df": data}),
         )
     return {
@@ -373,7 +374,6 @@ def audit_missing_covariate_events() -> Dict[str, int]:
     }
 
 
-@pytest.mark.xfail(strict=True, reason="B2: event counts include rows dropped from risk sets")
 def test_event_count_uses_complete_cases() -> None:
     result = audit_missing_covariate_events()
     assert result["events_counted"] == result["complete_case_events"]
@@ -447,7 +447,7 @@ def audit_risk_set_differencing() -> Dict[str, Any]:
     event_times = sorted(data.loc[data["event"] == 1, "time"].unique())
     with contextlib.redirect_stdout(io.StringIO()):
         payload = perform_iteration_handler(
-            PerformIterationInput(time_col="time", expl_vars=["x"], beta=beta.tolist(), unique_time_events=event_times),
+            PerformIterationInput(time_col="time", outcome_col="event", expl_vars=["x"], beta=beta.tolist(), unique_time_events=event_times),
             context=MethodContext(method="audit", meta={"df": data}),
         )
     agg1 = np.array(payload["agg1"])
