@@ -10,8 +10,6 @@ import pandas as pd
 
 class ImputationStrategyEnum(str, Enum):
     MEAN_IMPUTER = "mean"
-    MEDIAN_IMPUTER = "median"
-    CONSTANT_IMPUTER = "constant"
     MICE_IMPUTER = "mice"
 
 
@@ -52,46 +50,6 @@ def register_imputation_strategy(key: ImputationStrategyEnum):
         return cls
 
     return decorator
-
-
-def _grouped_rows(df: pd.DataFrame, columns: List[str], reducer: str) -> pd.DataFrame:
-    available = [column for column in columns if column in df.columns]
-    if not available:
-        return pd.DataFrame(columns=[*columns, "n"])
-
-    if "pat_ID" in df.columns:
-        grouped = df.groupby("pat_ID", dropna=False)[available]
-        reduced = grouped.mean() if reducer == "mean" else grouped.median()
-        counts = df.groupby("pat_ID", dropna=False).size().rename("n")
-        result = reduced.join(counts).reset_index()
-    else:
-        values: Dict[str, Any] = {}
-        for column in available:
-            series = pd.to_numeric(df[column], errors="coerce")
-            values[column] = float(series.mean()) if reducer == "mean" else float(series.median())
-        values["n"] = int(len(df.index))
-        result = pd.DataFrame([values])
-
-    for column in columns:
-        if column not in result.columns:
-            result[column] = np.nan
-    return result
-
-
-def _stack_metric_rows(results: List[Dict[Any, Any]]) -> pd.DataFrame:
-    frames: list[pd.DataFrame] = []
-    for payload in results:
-        if not isinstance(payload, dict):
-            continue
-        materialized = {
-            column: list(inner.values()) if isinstance(inner, dict) else [inner]
-            for column, inner in payload.items()
-        }
-        if materialized:
-            frames.append(pd.DataFrame(materialized))
-    if not frames:
-        return pd.DataFrame()
-    return pd.concat(frames, ignore_index=True)
 
 
 def _single_row_metric(values: Dict[str, float]) -> Dict[str, Dict[int, float]]:
@@ -171,63 +129,6 @@ class MeanImputer(ImputationStrategy):
 
     def impute(self, df: pd.DataFrame, global_metric: Dict[str, Any]) -> Dict[str, Any]:
         impute_values = _extract_scalar_metric(global_metric, list(df.columns))
-        return df.fillna(impute_values).to_dict()
-
-
-@register_imputation_strategy(ImputationStrategyEnum.MEDIAN_IMPUTER)
-class MedianImputer(ImputationStrategy):
-    def compute(
-        self,
-        df: pd.DataFrame,
-        columns: List[str],
-        global_state: Dict[str, Any] | None = None,
-    ) -> Dict[str, Any]:
-        del global_state
-        return _grouped_rows(df, columns, reducer="median").to_dict()
-
-    def aggregate(
-        self,
-        node_metrics: List[Dict[Any, Any]],
-        columns: List[str],
-        global_means: Dict[str, Any] | None = None,
-    ) -> Dict[str, Any]:
-        del global_means
-        metrics = _stack_metric_rows(node_metrics)
-        aggregated: Dict[str, float] = {}
-        for column in columns:
-            series = pd.to_numeric(metrics.get(column), errors="coerce")
-            aggregated[column] = float(series.median()) if series is not None and not series.dropna().empty else 0.0
-        return _single_row_metric(aggregated)
-
-    def impute(self, df: pd.DataFrame, global_metric: Dict[str, Any]) -> Dict[str, Any]:
-        impute_values = _extract_scalar_metric(global_metric, list(df.columns))
-        return df.fillna(impute_values).to_dict()
-
-
-@register_imputation_strategy(ImputationStrategyEnum.CONSTANT_IMPUTER)
-class ConstantImputer(ImputationStrategy):
-    def compute(
-        self,
-        df: pd.DataFrame,
-        columns: List[str],
-        global_state: Dict[str, Any] | None = None,
-    ) -> Dict[str, Any]:
-        del df, global_state
-        return _single_row_metric({column: 0.0 for column in columns})
-
-    def aggregate(
-        self,
-        node_metrics: List[Dict[Any, Any]],
-        columns: List[str],
-        global_means: Dict[str, Any] | None = None,
-    ) -> Dict[str, Any]:
-        del node_metrics, global_means
-        return _single_row_metric({column: 0.0 for column in columns})
-
-    def impute(self, df: pd.DataFrame, global_metric: Dict[str, Any]) -> Dict[str, Any]:
-        impute_values = _extract_scalar_metric(global_metric, list(df.columns))
-        if not impute_values:
-            impute_values = {column: 0.0 for column in df.columns}
         return df.fillna(impute_values).to_dict()
 
 

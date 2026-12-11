@@ -120,7 +120,7 @@ SCENARIOS: list[dict[str, Any]] = [
         patients_per_node=36,
         models=["sklearn_linear"],
         seed=20260319,
-        imputation_strategy="median",
+        imputation_strategy="mean",  # median strategy removed in Gate 02 (G01-P1)
         model_configs={
             "sklearn_linear": _linear_config(
                 ["Pat_global", "Pain", "Ph_global", "HAQ", "DAS28", "eq5d"]

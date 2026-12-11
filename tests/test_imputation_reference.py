@@ -70,3 +70,14 @@ def test_column_without_observed_values_stays_missing() -> None:
     assert np.isnan(means["CRP"][0])
     imputed = pd.DataFrame(imputer.impute(nodes[0].copy(), means))
     assert imputed["CRP"].isna().all()
+
+
+@pytest.mark.parametrize("strategy", ["median", "constant"])
+def test_removed_strategies_are_rejected(strategy: str) -> None:
+    """Median (patient-level payload, median of patient medians is not the
+    pooled median) and constant (fills every missing value with 0) were
+    removed; a request for them must fail, not fall back."""
+    from strata_fit_v6_meta_algo_py.methods import _coerce_strategy
+
+    with pytest.raises(ValueError):
+        _coerce_strategy(strategy)
