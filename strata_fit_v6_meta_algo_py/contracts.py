@@ -107,10 +107,11 @@ class ImputeAndTrainSklearnLinearOutput(BaseModel):
     size: int
 
 
-class CoxGetUniqueEventTimesImputedInput(BaseModel):
+class CoxStratumDerivativesImputedInput(BaseModel):
     time_col: str
     outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
+    beta: List[float]
     global_metrics: Dict[str, Any]
     imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
     minimum_events: int = 10
@@ -119,44 +120,15 @@ class CoxGetUniqueEventTimesImputedInput(BaseModel):
     event_definition: str = "d2t_ra_v2026_selected_v1"
 
 
-class CoxGetUniqueEventTimesImputedOutput(BaseModel):
-    times: Optional[Dict[str, Dict[Any, Any]]] = None
-    n_observations: Optional[int] = None
+class CoxStratumDerivativesImputedOutput(BaseModel):
+    """Either ``n_threshold_not_met`` (small-node rule) or all other fields."""
+
     n_threshold_not_met: Optional[int] = None
-
-
-class CoxComputeSummedZImputedInput(BaseModel):
-    time_col: str
-    outcome_col: str
-    expl_vars: List[str] = Field(min_length=1)
-    global_metrics: Dict[str, Any]
-    imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
-    preprocess_raw_data: bool = False
-    cohort: Dict[str, Any] = Field(default_factory=dict)
-    event_definition: str = "d2t_ra_v2026_selected_v1"
-
-
-class CoxComputeSummedZImputedOutput(BaseModel):
-    sum: Dict[str, float]
-
-
-class CoxPerformIterationImputedInput(BaseModel):
-    time_col: str
-    outcome_col: str
-    expl_vars: List[str] = Field(min_length=1)
-    beta: List[float]
-    unique_time_events: List[float]
-    global_metrics: Dict[str, Any]
-    imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
-    preprocess_raw_data: bool = False
-    cohort: Dict[str, Any] = Field(default_factory=dict)
-    event_definition: str = "d2t_ra_v2026_selected_v1"
-
-
-class CoxPerformIterationImputedOutput(BaseModel):
-    agg1: List[float]
-    agg2: Dict[str, Dict[Any, float]]
-    agg3: List[List[List[float]]]
+    n_observations: Optional[int] = None
+    n_events: Optional[int] = None
+    log_likelihood: Optional[float] = None
+    score: Optional[List[float]] = None
+    information: Optional[List[List[float]]] = None
 
 
 class KMGetUniqueEventTimesImputedInput(BaseModel):

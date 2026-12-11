@@ -5,8 +5,8 @@ Small single-row-per-patient datasets with independent expected results.
 | File | Role |
 |---|---|
 | `make_cases.py` | Writes `cases/*.csv`. Explicit proportional-hazards process, seed `20261211`, n = 60, 3 nodes. No package code. |
-| `reference.R` | R 4.3.3, `survival` 3.5.8, `coxph(ties = "breslow")`. Writes `terms.csv` (per term) and `models.csv` (n, events, df, log-likelihood, AIC). |
-| `../../test_cox_reference.py` | Fits each case with the production federated workflow (3 nodes and pooled) and compares. |
+| `reference.R` | R 4.3.3, `survival` 3.5.8, `coxph(ties = "breslow")`. Writes, per term and per model (n, events, df, log-likelihood, AIC): `terms.csv`/`models.csv` unstratified, and `terms_strata.csv`/`models_strata.csv` with `+ strata(node)`. |
+| `../../test_cox_reference.py` | Fits each case with the production federated workflow: 3 nodes (one stratum per node) vs `strata(node)`, and all patients in one node vs unstratified. |
 
 | Case | What it checks | R result |
 |---|---|---|
@@ -18,6 +18,9 @@ Small single-row-per-patient datasets with independent expected results.
 | `locally_constant` | `female` constant within node 0 but not overall | estimable (the check must be global) |
 | `basic_one_step` | One Newton step (not converged); inference evaluated at that estimate | `init`, `iter.max = 0` |
 | `no_events` | All censored | no model |
+| `centre_level` | `academic` constant within each node, varies between nodes (a centre-level covariate) | unstratified: estimable; `strata(node)`: NA |
+| `zero_event_node` | Node 2 has patients but no events | its stratum contributes nothing; n still 60 |
+| `single_event_node` | Node 2 has a single event (small stratum) | ordinary fit |
 
 Tolerances (fixed before comparison): coefficient, SE, z, p 1e-5 absolute; confidence limits 1e-5 relative; log-likelihood and AIC 1e-6 absolute.
 

@@ -92,6 +92,24 @@ def main() -> None:
     # No events at all: no Cox model exists.
     cases["no_events"] = base.assign(event=0)
 
+    # Stratified-model cases (stratum = node). They modify the base case
+    # deterministically, without drawing from the generator, so the cases
+    # above are unchanged.
+    # A node-level characteristic (like "academic centre"): constant within
+    # every node, varying between nodes. Estimable without strata, not
+    # estimable with strata(node).
+    cases["centre_level"] = base.assign(academic=(base["node"] != 2).astype(int))
+
+    # A node with patients but no events: its stratum contributes nothing to
+    # the stratified likelihood, but its patients still count in n.
+    cases["zero_event_node"] = base.assign(event=np.where(base["node"] == 2, 0, base["event"]))
+
+    # A small stratum: node 2 keeps only its first event.
+    node2_events = base.index[(base["node"] == 2) & (base["event"] == 1)]
+    single = base.copy()
+    single.loc[node2_events[1:], "event"] = 0
+    cases["single_event_node"] = single
+
     OUT.mkdir(parents=True, exist_ok=True)
     for name, frame in cases.items():
         frame.to_csv(OUT / f"{name}.csv", index=False, float_format="%.10g")

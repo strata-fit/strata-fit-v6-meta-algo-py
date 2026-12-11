@@ -32,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 from typing import Any, Dict, List
 
 import numpy as np
@@ -42,13 +43,7 @@ from scipy.optimize._numdiff import approx_derivative
 from v6_federated_core import MethodContext
 
 from strata_fit_v6_meta_algo_py.contracts import CoxFinalConfig
-from strata_fit_v6_meta_algo_py.cox import (
-    GetUniqueEventTimesInput,
-    PerformIterationInput,
-    compute_derivatives,
-    get_unique_event_times_handler,
-    perform_iteration_handler,
-)
+from strata_fit_v6_meta_algo_py.cox import StratumDerivativesInput, stratum_derivatives_handler
 from strata_fit_v6_meta_algo_py.imputation import ImputationStrategyEnum, MeanImputer
 from strata_fit_v6_meta_algo_py.local_client import InProcessAlgorithmClient
 from strata_fit_v6_meta_algo_py.methods import _run_cox_with_imputation
@@ -242,54 +237,46 @@ def test_categorical_columns_cannot_be_imputed() -> None:
 # Section 3 - Federated Cox derivatives vs numerical derivatives
 # =============================================================================
 #
-# At a fixed beta = 0.23, each of 3 nodes computes its risk-set sums
-# (agg1 = sum exp(xb), agg2 = sum x exp(xb), agg3 = sum x x' exp(xb)) for the
-# global list of event times. The central step adds them up and builds the
-# gradient and Hessian. Those must equal finite-difference derivatives of the
-# reference Breslow log-likelihood on the POOLED data.
+# The federated Cox model is stratified by node: each node is one stratum
+# with its own baseline hazard, and the partial log-likelihood is the sum of
+# the per-node Breslow log-likelihoods. At a fixed beta = 0.23, each of 3
+# nodes returns its stratum's log-likelihood, score and information; the
+# central step adds them. They must equal the independent stratified
+# log-likelihood and its finite-difference derivatives.
 #
 # The Hessian tolerance is looser because the numerical second derivative
 # is itself a nested finite difference (error ~1e-4 here).
 
+def stratified_log_likelihood(beta: np.ndarray, nodes: List[pd.DataFrame]) -> float:
+    """Independent reference: one Breslow partial likelihood per node, summed."""
+    return float(sum(breslow_log_likelihood(beta, node) for node in nodes))
+
+
+def node_derivatives(node_df: pd.DataFrame, beta: List[float]) -> Dict[str, Any]:
+    with contextlib.redirect_stdout(io.StringIO()):
+        return stratum_derivatives_handler(
+            StratumDerivativesInput(time_col="time", outcome_col="event", expl_vars=["x"], beta=beta),
+            context=MethodContext(method="audit", meta={"df": node_df}),
+        )
+
+
 def audit_derivatives() -> Dict[str, float]:
     data = make_survival_data()
+    nodes = split_into_nodes(data, 3)
     beta = np.array([0.23])
-    event_times = sorted(data.loc[data["event"] == 1, "time"].unique())
 
-    # Node side: risk-set aggregates per node.
-    node_payloads = []
-    with contextlib.redirect_stdout(io.StringIO()):
-        for node_df in split_into_nodes(data, 3):
-            node_payloads.append(
-                perform_iteration_handler(
-                    PerformIterationInput(
-                        time_col="time", outcome_col="event", expl_vars=["x"], beta=beta.tolist(),
-                        unique_time_events=event_times,
-                    ),
-                    context=MethodContext(method="audit", meta={"df": node_df}),
-                )
-            )
+    payloads = [node_derivatives(node_df, beta.tolist()) for node_df in nodes]
+    loglik = sum(p["log_likelihood"] for p in payloads)
+    gradient = sum(np.array(p["score"]) for p in payloads)
+    hessian = -sum(np.array(p["information"]) for p in payloads)
 
-    # Central side: sum the node aggregates, then form the derivatives.
-    agg1 = sum(np.array(p["agg1"]) for p in node_payloads)
-    agg2 = sum(pd.DataFrame(p["agg2"]).to_numpy() for p in node_payloads)
-    agg3 = sum(np.array(p["agg3"]) for p in node_payloads)
-    events_per_time = pd.DataFrame(
-        {
-            "time": event_times,
-            "freq": [int(((data["time"] == t) & (data["event"] == 1)).sum()) for t in event_times],
-        }
-    )
-    z_sum = np.array([data.loc[data["event"] == 1, "x"].sum()])
-    gradient, hessian = compute_derivatives(agg1, agg2, agg3, events_per_time, z_sum)
+    def loglik_ref(b: np.ndarray) -> np.ndarray:
+        return np.array([stratified_log_likelihood(b, nodes)])
 
-    # Reference: finite differences of the pooled log-likelihood.
-    def loglik(b: np.ndarray) -> np.ndarray:
-        return np.array([breslow_log_likelihood(b, data)])
-
-    gradient_ref = approx_derivative(loglik, beta).reshape(-1)
-    hessian_ref = approx_derivative(lambda b: approx_derivative(loglik, b).reshape(-1), beta)
+    gradient_ref = approx_derivative(loglik_ref, beta).reshape(-1)
+    hessian_ref = approx_derivative(lambda b: approx_derivative(loglik_ref, b).reshape(-1), beta)
     return {
+        "loglik_error": float(abs(loglik - loglik_ref(beta)[0])),
         "gradient_error": float(np.abs(gradient - gradient_ref).max()),
         "hessian_error": float(np.abs(hessian - hessian_ref).max()),
     }
@@ -297,39 +284,42 @@ def audit_derivatives() -> Dict[str, float]:
 
 def test_federated_derivatives_match_numerical_reference() -> None:
     errors = audit_derivatives()
+    assert errors["loglik_error"] < 1e-10
     assert errors["gradient_error"] < 1e-6
     assert errors["hessian_error"] < 1e-2
 
 
 # =============================================================================
-# Section 4 - Federated Cox estimate vs pooled reference (complete data)
+# Section 4 - Federated Cox estimate vs reference (complete data)
 # =============================================================================
 #
-# Three estimates of the same beta:
-#   reference  - scipy BFGS maximising the independent Breslow likelihood
-#   pooled     - our workflow with ALL data in a single node
-#   federated  - our workflow with the data split over 3 nodes
-# With complete covariates and every node above the size threshold they
-# must agree (the workflow rounds beta to 5 decimals, hence the tolerance).
+#   pooled     - our workflow with ALL data in a single node (one stratum)
+#                vs scipy BFGS on the independent unstratified likelihood
+#   federated  - our workflow with the data split over 3 nodes (3 strata)
+#                vs scipy BFGS on the independent stratified likelihood
+# The two are different models, so their estimates differ (by design).
 
 def audit_cox_complete() -> Dict[str, Any]:
     data = make_survival_data()
-    reference = minimize(lambda b: -breslow_log_likelihood(b, data), [0.0], method="BFGS", tol=1e-10)
+    nodes = split_into_nodes(data, 3)
+    unstratified = minimize(lambda b: -breslow_log_likelihood(b, data), [0.0], method="BFGS", tol=1e-10)
+    stratified = minimize(lambda b: -stratified_log_likelihood(b, nodes), [0.0], method="BFGS", tol=1e-10)
     pooled = fit_federated_cox([data])
-    federated = fit_federated_cox(split_into_nodes(data, 3))
+    federated = fit_federated_cox(nodes)
     return {
-        "reference_beta": float(reference.x[0]),
+        "reference_beta_unstratified": float(unstratified.x[0]),
+        "reference_beta_stratified": float(stratified.x[0]),
         "pooled_beta": pooled["coefficients"][0]["coef"],
         "federated_beta": federated["coefficients"][0]["coef"],
         "converged": federated["converged"],
     }
 
 
-def test_federated_cox_matches_pooled_reference() -> None:
+def test_federated_cox_matches_reference() -> None:
     result = audit_cox_complete()
     assert result["converged"]
-    assert result["pooled_beta"] == pytest.approx(result["reference_beta"], abs=1e-4)
-    assert result["federated_beta"] == pytest.approx(result["reference_beta"], abs=1e-4)
+    assert result["pooled_beta"] == pytest.approx(result["reference_beta_unstratified"], abs=1e-4)
+    assert result["federated_beta"] == pytest.approx(result["reference_beta_stratified"], abs=1e-4)
 
 
 # =============================================================================
@@ -337,23 +327,21 @@ def test_federated_cox_matches_pooled_reference() -> None:
 # =============================================================================
 #
 # Stop after ONE Newton step, i.e. a NON-converged run, so beta has clearly
-# moved. Final statistics must be recomputed at the returned beta after ANY
-# termination, converged or not. The reported AIC should be
-#     -2 * loglik(returned beta) + 2 * p.
-# Today the workflow combines the NEW beta with risk-set sums from the
-# PREVIOUS beta (same for SE/Hessian), so AIC and SE describe a point that is
-# not the returned estimate. Near convergence the gap shrinks, which is why
-# it is easy to miss.
+# moved. Final statistics must be computed at the returned beta after ANY
+# termination, converged or not. The reported AIC must be
+#     -2 * loglik(returned beta) + 2 * p
+# with loglik the stratified log-likelihood of the 3 nodes.
 
 def audit_one_iteration() -> Dict[str, Any]:
     data = make_survival_data()
-    one_step = fit_federated_cox(split_into_nodes(data, 3), max_iterations=1)
+    nodes = split_into_nodes(data, 3)
+    one_step = fit_federated_cox(nodes, max_iterations=1)
     beta = one_step["coefficients"][0]["coef"]
     n_params = 1
     return {
         "beta": beta,
         "reported_aic": one_step["aic"],
-        "reference_aic_at_reported_beta": -2 * breslow_log_likelihood([beta], data) + 2 * n_params,
+        "reference_aic_at_reported_beta": -2 * stratified_log_likelihood([beta], nodes) + 2 * n_params,
         "converged": one_step["converged"],
     }
 
@@ -364,26 +352,18 @@ def test_aic_is_evaluated_at_returned_beta() -> None:
 
 
 # =============================================================================
-# Section 6 - Consistent rows across Cox steps (finding B2)
+# Section 6 - One analysis population for every Cox quantity (finding B2)
 # =============================================================================
 #
-# Set x to missing for ONE patient who has an event. The risk-set step
-# (perform_iteration) drops rows with missing covariates, but the event-time
-# step still counts that patient's event. Numerator and denominator of the
-# partial likelihood then come from different populations.
+# Set x to missing for ONE patient who has an event. That patient must not
+# be counted as an event, because the likelihood uses complete cases only.
 
 def audit_missing_covariate_events() -> Dict[str, int]:
     data = make_survival_data()
     first_event_row = data.index[data["event"] == 1][0]
     data.loc[first_event_row, "x"] = np.nan
-
-    with contextlib.redirect_stdout(io.StringIO()):
-        event_table = get_unique_event_times_handler(
-            GetUniqueEventTimesInput(time_col="time", outcome_col="event", expl_vars=["x"]),
-            context=MethodContext(method="audit", meta={"df": data}),
-        )
     return {
-        "events_counted": int(pd.DataFrame(event_table["times"])["freq"].sum()),
+        "events_counted": node_derivatives(data, [0.0])["n_events"],
         "complete_case_events": int(data.dropna(subset=["x"])["event"].sum()),
     }
 
@@ -408,9 +388,10 @@ def test_event_count_uses_complete_cases() -> None:
 #   (b) POLICY: who is excluded, and is it reported? Exclusion is a
 #       disclosure/eligibility decision, not a maths bug, so it is not an
 #       xfail here. Note that switching to an EVENT threshold would not change
-#       this case (9 patients can never have 10 events), and statistically a
-#       node with few or zero events can still contribute to shared-baseline
-#       risk sets. The policy is tracked in the plan, not asserted here.
+#       this case (9 patients can never have 10 events). With one stratum per
+#       node, an excluded node's stratum is simply absent: the other strata
+#       are unchanged, only its information is lost. The policy is tracked in
+#       the plan, not asserted here.
 #
 # Splits keep each patient's row intact (one row per patient in Cox input).
 
@@ -441,48 +422,87 @@ def test_small_node_exclusion_is_reported() -> None:
 
 
 # =============================================================================
-# Section 8 - Risk-set differencing reveals individual covariates (finding P2)
+# Section 8 - What a node discloses per Cox round (finding P2 and residual risk)
 # =============================================================================
 #
-# Each node sends, per global event time t, the risk-set sums
-#     agg1(t) = sum exp(x b),   agg2(t) = sum x exp(x b)   over {T >= t}.
-# Subtracting two consecutive event times leaves the sums over the patients
-# who LEFT the risk set in between. If exactly one patient left, then
-#     (agg2(t_k) - agg2(t_k+1)) / (agg1(t_k) - agg1(t_k+1)) = x of that patient.
-# So "only aggregates leave the node" does not by itself protect individuals.
-# The same holds for per-event-time Efron sums (one event: E1/E0 = x) and for
-# the per-node sum of event covariates when a node has a single event.
-# The test asserts the protective property, so it is xfail until mitigated
-# (e.g. minimum risk-set change per step, coarser time grid, secure aggregation).
+# G01-P2 (before stratification): each node sent, per GLOBAL event time t,
+# the risk-set sums agg1(t) = sum exp(x b) and agg2(t) = sum x exp(x b) over
+# {T >= t}. Differencing two consecutive times isolated the patients who left
+# the risk set in between; when that was one patient, their x was recovered
+# exactly ((agg2(t_k) - agg2(t_k+1)) / (agg1(t_k) - agg1(t_k+1)) = x).
+#
+# Now each node sends ONE log-likelihood, score and information for its whole
+# stratum, so there are no per-time values to difference: the message has the
+# same size whatever the number of event times.
+#
+# This is not formal privacy. A stratum's (loglik, score, information) is an
+# aggregate over its patients, but the node computes it at ANY beta it is
+# sent, as often as asked (on Vantage6 any user allowed to create tasks can
+# call the node method directly). For a stratum with ONE event, at beta = 0:
+#     loglik(0) = -log(m),  m = number at risk at the event time,
+# and at beta = k h (k = 1..m):
+#     exp(-loglik(k h)) = sum_{i at risk} y_i^k,   y_i = exp(h (x_i - x_event)).
+# These are power sums; Newton's identities turn them into the coefficients of
+# the polynomial whose roots are the y_i. So m + 1 evaluations reveal every at-risk
+# patient's covariate relative to the patient with the event. The small-node
+# rule (more than 10 ROWS) does not prevent this. The test asserts the
+# protective property, so it is a strict xfail: a known residual disclosure
+# for the governance decision M-15 (e.g. a minimum number of events per
+# stratum, a fixed number of rounds), not mitigated here.
 
-def audit_risk_set_differencing() -> Dict[str, Any]:
-    data = make_survival_data()
-    beta = np.array([0.23])
-    event_times = sorted(data.loc[data["event"] == 1, "time"].unique())
-    with contextlib.redirect_stdout(io.StringIO()):
-        payload = perform_iteration_handler(
-            PerformIterationInput(time_col="time", outcome_col="event", expl_vars=["x"], beta=beta.tolist(), unique_time_events=event_times),
-            context=MethodContext(method="audit", meta={"df": data}),
-        )
-    agg1 = np.array(payload["agg1"])
-    agg2 = pd.DataFrame(payload["agg2"])["x"].to_numpy()
-
-    # Find a step where exactly one patient leaves the risk set (the attacker
-    # only needs to guess this; here we pick it from the data to verify).
-    for k in range(len(event_times) - 1):
-        leaving = data[(data["time"] >= event_times[k]) & (data["time"] < event_times[k + 1])]
-        if len(leaving) == 1:
-            recovered_x = (agg2[k] - agg2[k + 1]) / (agg1[k] - agg1[k + 1])
-            return {"recovered_x": float(recovered_x), "true_x": float(leaving["x"].iloc[0])}
-    return {"recovered_x": None, "true_x": None}
+def audit_node_message_size() -> Dict[str, Any]:
+    data = make_survival_data()  # whole months: tied event times
+    distinct = data.assign(time=data["time"] - np.random.default_rng(SEED).uniform(0.0, 0.5, len(data)))
+    out: Dict[str, Any] = {}
+    for label, frame in (("monthly", data), ("distinct", distinct)):
+        message = node_derivatives(frame, [0.23])
+        out[label] = {
+            "distinct_event_times": int(frame.loc[frame["event"] == 1, "time"].nunique()),
+            "keys": sorted(message),
+            "numbers_sent": len(json.dumps(message).split(",")),
+        }
+    return out
 
 
-@pytest.mark.xfail(strict=True, reason="P2: consecutive risk-set sums reveal an individual's covariate")
-def test_risk_set_sums_do_not_reveal_individual_covariates() -> None:
-    result = audit_risk_set_differencing()
-    if result["true_x"] is None:
-        pytest.skip("synthetic data has no single-patient risk-set step")
-    assert result["recovered_x"] != pytest.approx(result["true_x"], abs=1e-6)
+def test_node_message_has_no_per_event_time_statistics() -> None:
+    result = audit_node_message_size()
+    assert result["monthly"]["distinct_event_times"] < result["distinct"]["distinct_event_times"]
+    for label in ("monthly", "distinct"):
+        assert result[label]["keys"] == ["information", "log_likelihood", "n_events", "n_observations", "score"]
+        # n_observations, n_events, log_likelihood, score (p = 1), information (1 x 1)
+        assert result[label]["numbers_sent"] == 5
+
+
+def audit_repeated_evaluations() -> Dict[str, Any]:
+    rng = np.random.default_rng(SEED)
+    x = rng.normal(size=11)
+    node = pd.DataFrame(
+        {
+            "time": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0],
+            "event": [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+            "x": x,
+        }
+    )
+    at_risk = node["time"] >= 6.0
+    m = int(round(math.exp(-node_derivatives(node, [0.0])["log_likelihood"])))
+    h = 0.5
+    power_sums = [math.exp(-node_derivatives(node, [k * h])["log_likelihood"]) for k in range(1, m + 1)]
+    elementary = [1.0]
+    for k in range(1, m + 1):
+        elementary.append(sum((-1) ** (i - 1) * elementary[k - i] * power_sums[i - 1] for i in range(1, k + 1)) / k)
+    roots = np.roots([(-1) ** k * e for k, e in enumerate(elementary)])
+    return {
+        "evaluations": m + 1,
+        "at_risk": m,
+        "recovered": sorted(float(v) for v in np.log(roots.real) / h),
+        "true": sorted(float(v) for v in x[at_risk] - x[5]),
+    }
+
+
+@pytest.mark.xfail(strict=True, reason="Residual: repeated evaluations of a single-event stratum reveal covariates (M-15)")
+def test_repeated_stratum_evaluations_do_not_reveal_individual_covariates() -> None:
+    result = audit_repeated_evaluations()
+    assert result["recovered"] != pytest.approx(result["true"], abs=1e-6)
 
 
 # =============================================================================
@@ -499,7 +519,8 @@ def build_report() -> Dict[str, Any]:
         "one_iteration": audit_one_iteration(),
         "missing_cox": audit_missing_covariate_events(),
         "small_node_partition": audit_small_node_partition(),
-        "risk_set_differencing": audit_risk_set_differencing(),
+        "node_message_size": audit_node_message_size(),
+        "repeated_evaluations": audit_repeated_evaluations(),
     }
 
 
