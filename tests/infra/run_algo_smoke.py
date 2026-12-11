@@ -326,7 +326,8 @@ def _assert_cox_similarity(mock_result: dict[str, Any], infra_result: dict[str, 
 
     mock_coef = mock_table["Coef"].to_numpy(dtype=float)
     infra_coef = infra_table["Coef"].to_numpy(dtype=float)
-    if not np.allclose(mock_coef, infra_coef, rtol=1e-4, atol=1e-4):
+    # Non-estimable terms are NaN on both sides (G01-03).
+    if not np.allclose(mock_coef, infra_coef, rtol=1e-4, atol=1e-4, equal_nan=True):
         raise RuntimeError(f"Cox coefficient mismatch mock={mock_coef} infra={infra_coef}")
 
 
