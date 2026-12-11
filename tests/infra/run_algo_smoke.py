@@ -324,23 +324,34 @@ def _assert_survival_bundle_equal(mock_result: dict[str, Any], infra_result: dic
     """Every field of the in-process and Vantage6 bundle must agree.
 
     Organisation ids differ by construction (in-process ids are 0..n-1) and
-    are not compared. Numbers must agree to 1e-9 (summation order only).
+    are not compared. The per-node validation summaries carry no node id and
+    arrive in result order, so they are compared as a sorted list. Numbers
+    must agree to 1e-9 (summation order only). All mismatches are reported.
     """
     ignored = ("organization", "organisations")
-    mock = {k: v for k, v in _numeric_leaves(mock_result["final_result"]).items() if not any(i in k for i in ignored)}
-    infra = {k: v for k, v in _numeric_leaves(infra_result["final_result"]).items() if not any(i in k for i in ignored)}
+
+    def canonical(result: dict[str, Any]) -> dict[str, Any]:
+        final = dict(result["final_result"])
+        if isinstance(final.get("validation"), list):
+            final["validation"] = sorted(final["validation"], key=lambda item: json.dumps(item, sort_keys=True))
+        return {k: v for k, v in _numeric_leaves(final).items() if not any(i in k for i in ignored)}
+
+    mock, infra = canonical(mock_result), canonical(infra_result)
     if mock.keys() != infra.keys():
         raise RuntimeError(f"survival_bundle fields differ: {sorted(set(mock) ^ set(infra))[:10]}")
     worst = 0.0
+    mismatches: list[str] = []
     for key, expected in mock.items():
         actual = infra[key]
         if isinstance(expected, float) or isinstance(actual, float):
             if not np.isclose(expected, actual, rtol=0, atol=1e-9, equal_nan=True):
-                raise RuntimeError(f"survival_bundle {key}: mock={expected} infra={actual}")
-            if not (np.isnan(expected) and np.isnan(actual)):
+                mismatches.append(f"{key}: mock={expected} infra={actual}")
+            elif not (np.isnan(expected) and np.isnan(actual)):
                 worst = max(worst, abs(float(expected) - float(actual)))
         elif expected != actual:
-            raise RuntimeError(f"survival_bundle {key}: mock={expected!r} infra={actual!r}")
+            mismatches.append(f"{key}: mock={expected!r} infra={actual!r}")
+    if mismatches:
+        raise RuntimeError(f"survival_bundle: {len(mismatches)} of {len(mock)} fields differ: {mismatches[:20]}")
     return worst
 
 
