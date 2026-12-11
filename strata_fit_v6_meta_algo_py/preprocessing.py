@@ -28,7 +28,6 @@ DEFAULT_EVENT_DEFINITION = "d2t_ra_v2026_selected_v1"
 @dataclass(frozen=True)
 class D2TDefinitionConfig:
     identifier: str
-    label: str
     min_moa: int = 2
     require_activity: bool = True
     use_rolling_activity: bool = True
@@ -38,53 +37,65 @@ class D2TDefinitionConfig:
     require_time_since_last_dmard: bool = True
     within_years_from_diagnosis: int | None = None
 
+    @property
+    def label(self) -> str:
+        """Human-readable definition, generated from the same parameters that
+        derive_d2t_ra_visit_flags uses, so the text cannot drift from the code
+        (G01-10). CRP is shown without a unit: the unit is decision M-01."""
+        moa = f"csDMARD then >={self.min_moa} b/tsDMARD MOAs"
+        if self.require_time_since_last_dmard:
+            moa += f" (latest >=6 months if exactly {self.min_moa})"
+        if self.within_years_from_diagnosis is not None:
+            moa += f" within {self.within_years_from_diagnosis} years of diagnosis"
+        parts = [moa]
+        if self.require_activity:
+            das28 = "2-visit mean DAS28 > 3.2" if self.use_rolling_activity else "DAS28 > 3.2"
+            crp = (" or 2-visit mean CRP > 1.0" if self.use_rolling_activity else " or CRP > 1.0") if self.include_crp_activity else ""
+            parts.append(f"({das28}{crp} or new MOA)")
+        if self.require_problematic:
+            parts.append(f"patient or physician global > {self.vas_threshold:g}")
+        text = " + ".join(parts)
+        return f"Selected definition: {text}" if self.identifier == DEFAULT_EVENT_DEFINITION else text
+
 
 DEFINITION_SENSITIVITY_CONFIGS: tuple[D2TDefinitionConfig, ...] = (
     D2TDefinitionConfig(
         identifier="d2t_candidate_1_moa2",
-        label=">=2 b/tsDMARD MOAs",
         require_activity=False,
         include_crp_activity=False,
         require_problematic=False,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_2_moa2_das28",
-        label=">=2 MOAs + DAS28 > 3.2",
         use_rolling_activity=False,
         include_crp_activity=False,
         require_problematic=False,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_3_moa2_das28_vas50",
-        label=">=2 MOAs + DAS28 > 3.2 + VAS > 50",
         use_rolling_activity=False,
         include_crp_activity=False,
     ),
     D2TDefinitionConfig(
         identifier=DEFAULT_EVENT_DEFINITION,
-        label="Selected definition: >=2 MOAs + rolling DAS28/CRP + VAS > 50",
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_5_moa2_rolling_vas75",
-        label=">=2 MOAs + rolling DAS28/CRP + VAS >= 75",
         vas_threshold=75.0,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_6_moa3",
-        label=">=3 MOAs + rolling DAS28/CRP + VAS >= 75",
         min_moa=3,
         require_time_since_last_dmard=False,
         vas_threshold=75.0,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_7_moa2_within10y",
-        label=">=2 MOAs within 10 years + rolling DAS28/CRP + VAS >= 75",
         within_years_from_diagnosis=10,
         vas_threshold=75.0,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_8_moa2_within5y",
-        label=">=2 MOAs within 5 years + rolling DAS28/CRP + VAS >= 75",
         within_years_from_diagnosis=5,
         vas_threshold=75.0,
     ),

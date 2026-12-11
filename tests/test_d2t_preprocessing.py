@@ -150,3 +150,16 @@ def test_latest_prevalence_year_is_marked_partial_by_default() -> None:
 
     assert int(latest["Year_visit"]) == 2020
     assert bool(latest["partial_year"]) is True
+
+
+def test_definition_labels_state_the_thresholds_the_code_uses() -> None:
+    """G01-10: labels are generated from the definition parameters."""
+    from strata_fit_v6_meta_algo_py.preprocessing import DEFINITION_SENSITIVITY_CONFIGS
+
+    for config in DEFINITION_SENSITIVITY_CONFIGS:
+        label = config.label
+        assert f">={config.min_moa} b/tsDMARD MOAs" in label
+        assert ">= 75" not in label and ">=75" not in label  # the code uses "> threshold"
+        if config.require_problematic:
+            assert f"global > {config.vas_threshold:g}" in label
+        assert ("CRP > 1.0" in label) == (config.require_activity and config.include_crp_activity)
