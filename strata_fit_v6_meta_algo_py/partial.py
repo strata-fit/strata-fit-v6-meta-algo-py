@@ -81,6 +81,7 @@ def cox_get_unique_event_times_imputed_frame(
     *,
     time_col: str,
     outcome_col: str,
+    expl_vars: List[str],
     global_metrics: Dict[str, Any],
     imputation_strategy: str = "mean",
     minimum_events: int = 10,
@@ -95,6 +96,7 @@ def cox_get_unique_event_times_imputed_frame(
         raw_input={
             "time_col": time_col,
             "outcome_col": outcome_col,
+            "expl_vars": expl_vars,
             "global_metrics": global_metrics,
             "imputation_strategy": imputation_strategy,
             "minimum_events": minimum_events,
@@ -109,6 +111,7 @@ def cox_get_unique_event_times_imputed_frame(
 def cox_compute_summed_z_imputed_frame(
     df: pd.DataFrame,
     *,
+    time_col: str,
     outcome_col: str,
     expl_vars: List[str],
     global_metrics: Dict[str, Any],
@@ -122,6 +125,7 @@ def cox_compute_summed_z_imputed_frame(
         "cox_compute_summed_z_imputed",
         df=df,
         raw_input={
+            "time_col": time_col,
             "outcome_col": outcome_col,
             "expl_vars": expl_vars,
             "global_metrics": global_metrics,
@@ -138,6 +142,7 @@ def cox_perform_iteration_imputed_frame(
     df: pd.DataFrame,
     *,
     time_col: str,
+    outcome_col: str,
     expl_vars: List[str],
     beta: List[float],
     unique_time_events: List[float],
@@ -153,6 +158,7 @@ def cox_perform_iteration_imputed_frame(
         df=df,
         raw_input={
             "time_col": time_col,
+            "outcome_col": outcome_col,
             "expl_vars": expl_vars,
             "beta": beta,
             "unique_time_events": unique_time_events,
@@ -445,6 +451,7 @@ def impute_and_train_sklearn_linear(
     named_arguments=[
         "time_col",
         "outcome_col",
+        "expl_vars",
         "global_metrics",
         "imputation_strategy",
         "minimum_events",
@@ -457,6 +464,7 @@ def cox_get_unique_event_times_imputed(
     dataset_path: str | Path,
     time_col: str,
     outcome_col: str,
+    expl_vars: List[str],
     global_metrics: Dict[str, Any],
     imputation_strategy: str = "mean",
     minimum_events: int = 10,
@@ -470,6 +478,7 @@ def cox_get_unique_event_times_imputed(
             _load_dataframe(dataset_path),
             time_col=time_col,
             outcome_col=outcome_col,
+            expl_vars=expl_vars,
             global_metrics=global_metrics,
             imputation_strategy=imputation_strategy,
             minimum_events=minimum_events,
@@ -486,6 +495,7 @@ def cox_get_unique_event_times_imputed(
     input_uris="dataset_path",
     output_uris="output_path",
     named_arguments=[
+        "time_col",
         "outcome_col",
         "expl_vars",
         "global_metrics",
@@ -497,6 +507,7 @@ def cox_get_unique_event_times_imputed(
 )
 def cox_compute_summed_z_imputed(
     dataset_path: str | Path,
+    time_col: str,
     outcome_col: str,
     expl_vars: List[str],
     global_metrics: Dict[str, Any],
@@ -509,6 +520,7 @@ def cox_compute_summed_z_imputed(
     result = normalize_payload(
         cox_compute_summed_z_imputed_frame(
             _load_dataframe(dataset_path),
+            time_col=time_col,
             outcome_col=outcome_col,
             expl_vars=expl_vars,
             global_metrics=global_metrics,
@@ -527,6 +539,7 @@ def cox_compute_summed_z_imputed(
     output_uris="output_path",
     named_arguments=[
         "time_col",
+        "outcome_col",
         "expl_vars",
         "beta",
         "unique_time_events",
@@ -540,6 +553,7 @@ def cox_compute_summed_z_imputed(
 def cox_perform_iteration_imputed(
     dataset_path: str | Path,
     time_col: str,
+    outcome_col: str,
     expl_vars: List[str],
     beta: List[float],
     unique_time_events: List[float],
@@ -554,6 +568,7 @@ def cox_perform_iteration_imputed(
         cox_perform_iteration_imputed_frame(
             _load_dataframe(dataset_path),
             time_col=time_col,
+            outcome_col=outcome_col,
             expl_vars=expl_vars,
             beta=beta,
             unique_time_events=unique_time_events,
