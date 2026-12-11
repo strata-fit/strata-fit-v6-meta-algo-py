@@ -101,15 +101,18 @@ Focused verification:
 
 ## MICE imputation
 
-`imputation_strategy="mice"` runs federated, deterministic MICE (pooled OLS/ridge per
+`imputation_strategy="mice"` runs federated, deterministic MICE (pooled OLS per
 feature). It follows sklearn's `IterativeImputer(imputation_order="ascending")`:
 
 - **Round 0:** each node sends per-column sums and counts. The central step computes the
   global means (initial fill) and the visiting order (fewest missing values first).
 - **Then, for each of `imputation_max_iter` iterations (default 5), for each column:** each
   node rebuilds its working matrix by replaying every regression fitted so far, then sends
-  X'X and X'y for that column. The central step solves one pooled regression and appends
-  it to `estimate_sequence`.
+  X'X and X'y for that column. The central step solves one pooled OLS regression and
+  appends it to `estimate_sequence`. As in sklearn's `LinearRegression`, the slopes are
+  solved on the centred system, and singular values below 1e-6 × the largest are treated as
+  zero (minimum-norm solution, e.g. a predictor that is constant on the fitted rows gets
+  coefficient 0). See `MiceImputer.solve_pooled_ols`.
 - **Imputation:** downstream steps replay the full `estimate_sequence` once.
 
 This is `1 + imputation_max_iter × len(columns)` partial rounds. Only sufficient statistics

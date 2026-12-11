@@ -166,7 +166,7 @@ class MiceImputer(ImputationStrategy):
     (main @ 09de91d, PR #11 "Fix/change imputation loop and column order").
     Only lines marked ``META-ALGO`` differ from the original.
 
-    Federated deterministic MICE (pooled OLS/ridge per feature) that follows
+    Federated deterministic MICE (pooled OLS per feature) that follows
     the algorithm of sklearn's ``IterativeImputer`` (imputation_order="ascending").
 
     Model state
@@ -194,11 +194,48 @@ class MiceImputer(ImputationStrategy):
     ``compute`` still accept them (legacy behaviour).
     """
 
-    RIDGE = 1e-6
+    # META-ALGO (Gate 02, G02-02): relative cutoff for the singular values of the
+    # centred design; smaller ones are treated as zero (minimum-norm solution). This
+    # is the default ``tol`` of sklearn's LinearRegression, which (sklearn >= 1.9)
+    # passes it as ``cond`` to scipy.linalg.lstsq on the centred design. It replaces
+    # the former fixed ridge term (1e-6 * I added to X'X, intercept included).
+    RANK_TOL = 1e-6
 
     # ============================================================
     # HELPERS
     # ============================================================
+
+    @classmethod
+    def solve_pooled_ols(
+        cls, xtx: np.ndarray, xty: np.ndarray
+    ) -> tuple[float, np.ndarray]:
+        """
+        Ordinary least squares with intercept from the pooled sufficient statistics
+        X'X and X'y, where column 0 of X is the intercept column (so X'X[0, 0] = n).
+        Returns (intercept, slopes).
+
+        Like sklearn's LinearRegression, the slopes are solved on the centred system
+
+            S = X'X[1:, 1:] - n m m'      s = X'y[1:] - n m ybar
+
+        (m = predictor means, ybar = target mean) and the intercept is ybar - m'b.
+        Centring keeps the intercept out of the conditioning (predictors with large
+        means otherwise make X'X nearly singular) and gives rank-deficient designs
+        (a constant or collinear predictor) sklearn's minimum-norm solution: a
+        predictor that is constant among the fitted rows gets coefficient 0.
+
+        The eigenvalues of S are the squared singular values of the centred design,
+        hence ``rcond = RANK_TOL ** 2``. Limitation: S is formed from uncentred sums;
+        a predictor with a large mean relative to its sd loses about
+        (mean / sd)^2 * 1e-16 relative accuracy (1e-8 at mean / sd = 1e4).
+        """
+        n = xtx[0, 0]
+        means = xtx[0, 1:] / n
+        y_mean = xty[0] / n
+        scatter = xtx[1:, 1:] - n * np.outer(means, means)
+        cross = xty[1:] - n * means * y_mean
+        slopes = np.linalg.lstsq(scatter, cross, rcond=cls.RANK_TOL**2)[0]
+        return float(y_mean - means @ slopes), slopes
 
     @staticmethod
     def imputation_order(
@@ -356,12 +393,8 @@ class MiceImputer(ImputationStrategy):
         if global_xtx is None:
             return {"global_estimates": []}
 
-        # pooled ridge solve
-        global_xtx += (
-            np.eye(global_xtx.shape[0]) * self.RIDGE
-        )
-
-        beta = np.linalg.solve(global_xtx, global_xty)
+        # pooled OLS solve (META-ALGO, G02-02: was a ridge solve, see solve_pooled_ols)
+        intercept, coef = self.solve_pooled_ols(global_xtx, global_xty)
 
         return {
             "global_estimates": [
@@ -372,8 +405,8 @@ class MiceImputer(ImputationStrategy):
                         for i in range(len(columns))
                         if i != feat_idx
                     ],
-                    "coef": beta[1:].tolist(),
-                    "intercept": float(beta[0]),
+                    "coef": coef.tolist(),
+                    "intercept": intercept,
                 }
             ]
         }
