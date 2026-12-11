@@ -108,7 +108,6 @@ def assert_model_matches(case: str, result: Dict[str, Any]) -> None:
 
 
 
-ROUNDED_CI = pytest.mark.xfail(strict=True, reason="G02-01: CI computed from rounded coef/SE and z = 1.96")
 
 ESTIMATE_CASES = [
     "basic",
@@ -125,8 +124,7 @@ def test_federated_cox_estimates_match_r(case: str) -> None:
     assert_terms_match(case, fit(case), with_ci=False)
 
 
-@pytest.mark.parametrize("case", ["basic", "locally_constant"])
-@ROUNDED_CI
+@pytest.mark.parametrize("case", ["basic", "constant", "missing_covariate", "locally_constant"])
 def test_federated_cox_confidence_intervals_match_r(case: str) -> None:
     assert_terms_match(case, fit(case), with_ci=True)
 

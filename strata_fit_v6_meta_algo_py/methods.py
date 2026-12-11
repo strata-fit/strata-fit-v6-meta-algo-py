@@ -1126,18 +1126,22 @@ def _run_cox_with_imputation(
     zvalues = beta / s_errors
     pvalues = 2.0 * norm.sf(np.abs(zvalues))
 
+    # Full precision throughout; rounding is a presentation choice. 95% Wald
+    # limits use the exact normal quantile (1.959964...), as R does.
+    coef = np.where(estimable, beta, np.nan)
+    z_975 = float(norm.ppf(0.975))
     table = pd.DataFrame(
         {
-            "Coef": np.around(np.where(estimable, beta, np.nan), 5),
-            "Exp(coef)": np.around(np.where(estimable, np.exp(beta), np.nan), 5),
-            "SE": np.around(s_errors, 5),
+            "Coef": coef,
+            "Exp(coef)": np.exp(coef),
+            "SE": s_errors,
             "Var": config.expl_vars,
             "Z": zvalues,
             "p-value": pvalues,
+            "lower_CI": np.exp(coef - z_975 * s_errors),
+            "upper_CI": np.exp(coef + z_975 * s_errors),
         }
     ).set_index("Var")
-    table["lower_CI"] = np.around(np.exp(table["Coef"] - 1.96 * table["SE"]), 5)
-    table["upper_CI"] = np.around(np.exp(table["Coef"] + 1.96 * table["SE"]), 5)
 
     n_estimable = int(estimable.sum())
     beta_estimable = beta[estimable]
