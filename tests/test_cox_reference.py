@@ -156,10 +156,21 @@ def test_inference_is_evaluated_at_the_returned_coefficients() -> None:
     assert result["aic"] == pytest.approx(MODELS.loc["basic_one_step", "aic"], abs=1e-6)
 
 
-@pytest.mark.xfail(strict=True, reason="G01-02: no events returns a placeholder or empty model without a status")
 def test_no_events_is_an_explicit_status() -> None:
     result = fit("no_events")
     assert result["status"] == "no_events"
     assert result["coefficients"] == []
     assert result["aic"] is None
     assert not any(math.isfinite(row.get("coef") or math.nan) for row in result["coefficients"])
+
+
+def test_only_non_estimable_covariates_is_an_explicit_status() -> None:
+    data = pd.read_csv(REFERENCE / "cases" / "constant.csv")
+    config = CoxFinalConfig(time_col="time", outcome_col="event", expl_vars=["sero_missing"], cohort={})
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = _run_cox_with_imputation(
+            InProcessAlgorithmClient([data]), [0], config, {}, ImputationStrategyEnum.MEAN_IMPUTER
+        )
+    assert result["status"] == "no_estimable_terms"
+    assert result["coefficients"] == []
+    assert result["aic"] is None
