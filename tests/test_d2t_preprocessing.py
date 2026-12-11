@@ -163,3 +163,22 @@ def test_definition_labels_state_the_thresholds_the_code_uses() -> None:
         if config.require_problematic:
             assert f"global > {config.vas_threshold:g}" in label
         assert ("CRP > 1.0" in label) == (config.require_activity and config.include_crp_activity)
+
+
+def test_d2t_preprocessing_rejects_missing_or_non_numeric_columns() -> None:
+    from strata_fit_v6_meta_algo_py.preprocessing import derive_d2t_ra_visit_flags
+
+    frame = pd.DataFrame(
+        {
+            "pat_ID": ["P1"], "Visit_months_from_diagnosis": [0.0], "Year_diagnosis": [2012],
+            "DAS28": [3.0], "CRP": [5.0], "Pat_global": [50.0], "Ph_global": [50.0],
+            "csDMARD1": [1], "csDMARD2": [None], "csDMARD3": [None], "N_prev_csDMARD": [0],
+            "bDMARD": [None], "N_prev_bDMARD": [0], "tsDMARD": [None], "N_prev_tsDMARD": [0],
+        }
+    )
+    derive_d2t_ra_visit_flags(frame)  # complete and numeric: accepted
+
+    with pytest.raises(ValueError, match=r"missing required STRATA-FIT columns: \['csDMARD2'\]"):
+        derive_d2t_ra_visit_flags(frame.drop(columns=["csDMARD2"]))
+    with pytest.raises(ValueError, match=r"non-numeric values: \['Pat_global'\]"):
+        derive_d2t_ra_visit_flags(frame.assign(Pat_global=["fifty"]))

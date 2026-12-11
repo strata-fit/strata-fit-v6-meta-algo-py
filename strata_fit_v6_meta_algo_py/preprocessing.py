@@ -113,8 +113,8 @@ def compute_unique_dmards(df: pd.DataFrame) -> pd.Series:
     df["tsDMARD_binary"] = df["tsDMARD"].apply(
         lambda value: np.nan if pd.isna(value) else (1 if float(value) > 0 else 0)
     )
-    prev_b = _safe_numeric(df["N_prev_bDMARD"]) if "N_prev_bDMARD" in df.columns else pd.Series(0.0, index=df.index)
-    prev_t = _safe_numeric(df["N_prev_tsDMARD"]) if "N_prev_tsDMARD" in df.columns else pd.Series(0.0, index=df.index)
+    prev_b = _safe_numeric(df["N_prev_bDMARD"])
+    prev_t = _safe_numeric(df["N_prev_tsDMARD"])
     current_b = _safe_numeric(df["bDMARD"]).fillna(0).gt(0).astype(int)
     current_t = df["tsDMARD_binary"].fillna(0).gt(0).astype(int)
     df["history_moa_floor"] = prev_b.fillna(0) + prev_t.fillna(0) + current_b + current_t
@@ -139,10 +139,10 @@ def compute_unique_dmards(df: pd.DataFrame) -> pd.Series:
 
 
 def _has_csdmard_exposure(row: pd.Series) -> bool:
-    if "N_prev_csDMARD" in row.index and pd.notna(row["N_prev_csDMARD"]) and float(row["N_prev_csDMARD"]) > 0:
+    if pd.notna(row["N_prev_csDMARD"]) and float(row["N_prev_csDMARD"]) > 0:
         return True
     for column in ("csDMARD1", "csDMARD2", "csDMARD3"):
-        if column in row.index and pd.notna(row[column]) and float(row[column]) > 0:
+        if pd.notna(row[column]) and float(row[column]) > 0:
             return True
     return False
 
@@ -200,6 +200,35 @@ def _normalize_year_floor(df: pd.DataFrame) -> pd.DataFrame:
 #     return df[df["pat_ID"].isin(set(eligible_ids.tolist()))].copy()
 
 
+# Raw columns read by the D2T derivation, and therefore by KM, Cox, prevalence
+# and characteristics. They are a subset of the STRATA-FIT data schema
+# (strata-fit-data-schema main ec3a308c45024809b180deb9b3a3fc6f661a7f74,
+# settings version 0.2.1-rc1, PatientData), where all of them are numeric.
+# Value ranges, codes and the remaining schema columns (including the *_ATC
+# columns, which this analysis does not use) are checked by the STRATA-FIT data
+# validator before analysis. This check only turns an absent or non-numeric
+# column into a clear error: an absent csDMARD1-3 / N_prev_* column used to
+# count silently as "no exposure", so the node contributed no D2T events.
+D2T_REQUIRED_COLUMNS = (
+    "pat_ID", "Visit_months_from_diagnosis", "Year_diagnosis",
+    "DAS28", "CRP", "Pat_global", "Ph_global",
+    "csDMARD1", "csDMARD2", "csDMARD3", "N_prev_csDMARD",
+    "bDMARD", "N_prev_bDMARD", "tsDMARD", "N_prev_tsDMARD",
+)
+
+
+def require_d2t_columns(df: pd.DataFrame) -> None:
+    missing = [column for column in D2T_REQUIRED_COLUMNS if column not in df.columns]
+    if missing:
+        raise ValueError(f"Dataset is missing required STRATA-FIT columns: {missing}")
+    not_numeric = [
+        column for column in D2T_REQUIRED_COLUMNS[1:]  # pat_ID may be any identifier
+        if (df[column].notna() & _safe_numeric(df[column]).isna()).any()
+    ]
+    if not_numeric:
+        raise ValueError(f"STRATA-FIT columns have non-numeric values: {not_numeric}")
+
+
 def derive_d2t_ra_visit_flags(
     df: pd.DataFrame,
     *,
@@ -209,6 +238,7 @@ def derive_d2t_ra_visit_flags(
 ) -> pd.DataFrame:
     """Return visit-level D2T RA criteria and event flags for a versioned definition."""
     config = get_d2t_definition_config(event_definition)
+    require_d2t_columns(df)
     # Flags are computed on the full visit history (as in the local analysis)
     ordered = df.sort_values(["pat_ID", "Visit_months_from_diagnosis"]).copy()
     # if apply_patient_eligibility:

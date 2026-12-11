@@ -108,6 +108,8 @@ def test_survival_bundle_contains_incidence_prevalence_cox_and_risk_groups() -> 
                     "HAQ": [1.0] * 8,
                     "eq5d": [0.8] * 8,
                     "csDMARD1": [1] * 8,
+                    "csDMARD2": [None] * 8,
+                    "csDMARD3": [None] * 8,
                     "N_prev_csDMARD": [1] * 8,
                     "bDMARD": [1, 2, 2, 2, 1, 2, 2, 2],
                     "N_prev_bDMARD": [0] * 8,
