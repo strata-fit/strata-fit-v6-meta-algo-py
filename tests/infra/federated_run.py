@@ -80,9 +80,6 @@ DATA_NODE_COUNT = int(os.getenv("DATA_NODE_COUNT", "1"))
 DATA_PATIENTS_PER_NODE = int(os.getenv("DATA_PATIENTS_PER_NODE", "24"))
 DATA_ROWS_PER_NODE = int(os.getenv("DATA_ROWS_PER_NODE", "100"))
 DATA_SEED = int(os.getenv("DATA_SEED", "20260318"))
-DATA_MAX_ATTEMPTS = int(os.getenv("DATA_MAX_ATTEMPTS", "20"))
-DATA_MIN_C_INDEX = float(os.getenv("DATA_MIN_C_INDEX", "0.60"))
-DATA_MAX_LOGRANK_P = float(os.getenv("DATA_MAX_LOGRANK_P", "0.10"))
 PYTHON_BIN = os.getenv("PYTHON_BIN", sys.executable)
 
 
@@ -160,12 +157,6 @@ def _run_data_generation(data_manifest_path: Path) -> None:
         str(DATA_ROWS_PER_NODE),
         "--seed",
         str(DATA_SEED),
-        "--max-attempts",
-        str(DATA_MAX_ATTEMPTS),
-        "--min-c-index",
-        str(DATA_MIN_C_INDEX),
-        "--max-logrank-p",
-        str(DATA_MAX_LOGRANK_P),
         "--manifest-path",
         str(data_manifest_path),
     ]
