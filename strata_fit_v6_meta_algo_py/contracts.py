@@ -66,35 +66,26 @@ class SurvivalBundleFinalConfig(BaseModel):
 class MetaCentralInput(BaseModel):
     columns: List[str] = Field(min_length=1)
     organizations: Optional[List[int]] = None
-    model_name: Optional[str] = None
-    run_validation: bool = True
     imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
+    # MICE only: number of chained-equation iterations (sklearn ``max_iter``).
+    imputation_max_iter: int = Field(default=5, ge=1)
     final_model: FinalModelEnum = FinalModelEnum.SKLEARN_LINEAR
     final_model_config: Dict[str, Any] = Field(default_factory=dict)
 
 
 class MetaCentralOutput(BaseModel):
     organizations: List[int]
-    validation: List[Dict[str, Any]] = Field(default_factory=list)
     imputation_metrics: Dict[str, Any]
     final_model: FinalModelEnum
     final_result: Dict[str, Any]
 
 
-class ValidatePartialInput(BaseModel):
-    model_name: Optional[str] = None
-
-
-class ValidatePartialOutput(BaseModel):
-    total_rows: int
-    total_errors: int
-    error_rate_per_row: float
-    validation_passed: bool
-
-
 class ImputationComputePartialInput(BaseModel):
     columns: List[str] = Field(min_length=1)
     imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
+    # MICE only: round-0 when empty/None, otherwise the current chain state plus
+    # ``target_feat_idx`` (see imputation.fit_mice_model).
+    global_state: Optional[Dict[str, Any]] = None
 
 
 class ImputationComputePartialOutput(RootModel[Dict[str, Any]]):
@@ -119,6 +110,7 @@ class ImputeAndTrainSklearnLinearOutput(BaseModel):
 class CoxGetUniqueEventTimesImputedInput(BaseModel):
     time_col: str
     outcome_col: str
+    expl_vars: List[str] = Field(min_length=1)
     global_metrics: Dict[str, Any]
     imputation_strategy: ImputationStrategyEnum = ImputationStrategyEnum.MEAN_IMPUTER
     minimum_events: int = 10
@@ -129,10 +121,12 @@ class CoxGetUniqueEventTimesImputedInput(BaseModel):
 
 class CoxGetUniqueEventTimesImputedOutput(BaseModel):
     times: Optional[Dict[str, Dict[Any, Any]]] = None
+    n_observations: Optional[int] = None
     n_threshold_not_met: Optional[int] = None
 
 
 class CoxComputeSummedZImputedInput(BaseModel):
+    time_col: str
     outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
     global_metrics: Dict[str, Any]
@@ -148,6 +142,7 @@ class CoxComputeSummedZImputedOutput(BaseModel):
 
 class CoxPerformIterationImputedInput(BaseModel):
     time_col: str
+    outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
     beta: List[float]
     unique_time_events: List[float]

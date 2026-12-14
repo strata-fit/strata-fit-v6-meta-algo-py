@@ -59,6 +59,28 @@ class SyntheticConfig:
     event_profile: str = "adequate"
     signal_profile: str = "strong"
     site_heterogeneity: bool = False
+    # Gate 02 options (G01-14). The defaults reproduce the original data
+    # exactly; each option makes one analysis question testable.
+    # Per patient, each of Sex, RF_positivity and anti_CCP is missing with
+    # this probability (Cox complete case / Serology_Missing category).
+    covariate_missingness: float = 0.0
+    # Diagnosis years are drawn from [low, high). (1998, 2022) puts patients
+    # in the < 2006 reference category and creates visits before 2006.
+    diagnosis_years: tuple[int, int] = (2008, 2022)
+    # Also make values missing on the visits that define the event, so the
+    # D2T classification depends on imputation (decision M-03).
+    missing_on_event_visits: bool = False
+    # "ph": event times from an explicit proportional-hazards model,
+    #   hazard(t) = (1/36) * site_ratio * exp(sum true_log_hr * x) for t > 12
+    #   months (D2T needs >= 12 months by construction), censoring at
+    #   12 + Uniform(0, 84) months; x = Age_diagnosis - 50, Sex_Female,
+    #   Serology_Either, Serology_Both. signal_profile "null" sets all to 0.
+    latent_model: str = "legacy"
+    true_log_hr: tuple[tuple[str, float], ...] = (
+        ("Age_diagnosis", 0.02), ("Sex_Female", -0.3), ("Serology_Either", 0.3), ("Serology_Both", 0.6),
+    )
+    # "ph" only: baseline-hazard multiplier per node (centre-specific baselines).
+    site_baseline_hazard_ratios: tuple[float, ...] | None = None
 
 
 def _build_latent_cox_population(
@@ -67,6 +89,8 @@ def _build_latent_cox_population(
     *,
     event_profile: str,
     signal_profile: str,
+    config: "SyntheticConfig | None" = None,
+    site_index: np.ndarray | None = None,
 ) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
 
@@ -98,6 +122,39 @@ def _build_latent_cox_population(
             + 0.80 * (haq_base - 1.0)
             + 0.35 * rf
             + rng.normal(0.0, 0.45, size=total_patients)
+        )
+
+    if config is not None and config.latent_model == "ph":
+        # Separate generator so the legacy draws above stay unchanged.
+        ph_rng = np.random.default_rng(seed + 7)
+        beta = {name: (0.0 if signal_profile == "null" else value) for name, value in config.true_log_hr}
+        x = {
+            "Age_diagnosis": age - 50.0,
+            "Sex_Female": (sex == 1).astype(float),
+            "Serology_Either": ((rf == 1) ^ (anti_ccp == 1)).astype(float),
+            "Serology_Both": ((rf == 1) & (anti_ccp == 1)).astype(float),
+        }
+        linear = sum(beta[name] * x[name] for name in beta)
+        ratios = np.ones(total_patients)
+        if config.site_baseline_hazard_ratios is not None and site_index is not None:
+            ratios = np.asarray(config.site_baseline_hazard_ratios, dtype=float)[site_index]
+        latent_time = 12.0 + ph_rng.exponential(1.0 / ((1.0 / 36.0) * ratios * np.exp(linear)))
+        censor_time = 12.0 + ph_rng.uniform(0.0, 84.0, size=total_patients)
+        event_flag = (latent_time <= censor_time).astype(int)
+        event_time = np.round(np.minimum(latent_time, censor_time), 2)
+        return pd.DataFrame(
+            {
+                "patient_index": np.arange(1, total_patients + 1),
+                "Age_diagnosis": age,
+                "Sex": sex,
+                "RF_positivity": rf,
+                "anti_CCP": anti_ccp,
+                "DAS28_base": das28_base,
+                "CRP_base": crp_base,
+                "HAQ_base": haq_base,
+                "cox_time": event_time,
+                "cox_event": event_flag,
+            }
         )
 
     event_shift = {
@@ -148,15 +205,25 @@ def _reverse_engineer_visits(
     *,
     missingness_profile: str,
     site_shift: float = 0.0,
+    config: "SyntheticConfig | None" = None,
 ) -> pd.DataFrame:
+    config = config or SyntheticConfig()
     rng = np.random.default_rng(seed + 101)
+    # Separate generator for the optional covariate missingness, so the
+    # default data are unchanged.
+    covariate_rng = np.random.default_rng(seed + 202)
     rows: list[dict[str, float | int | str | None]] = []
 
     for row in latent.itertuples(index=False):
         patient_number = int(row.patient_index)
         pat_id = f"SE{patient_number}"
 
-        year_diag = int(rng.integers(2008, 2022))
+        year_diag = int(rng.integers(*config.diagnosis_years))
+        missing_covariates = {
+            name
+            for name in ("Sex", "RF_positivity", "anti_CCP")
+            if config.covariate_missingness > 0 and covariate_rng.random() < config.covariate_missingness
+        }
         month_diag = int(rng.integers(1, 12))
         visit_times = _visit_schedule(float(row.cox_time), int(row.cox_event))
         dmard_switch_month = max(6.0, float(row.cox_time) - 6.0)
@@ -180,17 +247,17 @@ def _reverse_engineer_visits(
             }.get(missingness_profile, {"DAS28": 0.16, "CRP": 0.14, "HAQ": 0.12, "PRO": 0.00})
 
             # Missingness exercises imputation without breaking D2T-defining visits.
-            if not event_visit and rng.random() < missingness["DAS28"]:
+            if (config.missing_on_event_visits or not event_visit) and rng.random() < missingness["DAS28"]:
                 das28 = np.nan
-            if not event_visit and rng.random() < missingness["CRP"]:
+            if (config.missing_on_event_visits or not event_visit) and rng.random() < missingness["CRP"]:
                 crp = np.nan
-            if not event_visit and rng.random() < missingness["HAQ"]:
+            if (config.missing_on_event_visits or not event_visit) and rng.random() < missingness["HAQ"]:
                 haq = np.nan
-            if not event_visit and rng.random() < missingness["PRO"]:
+            if (config.missing_on_event_visits or not event_visit) and rng.random() < missingness["PRO"]:
                 pat_global = np.nan
-            if not event_visit and rng.random() < missingness["PRO"]:
+            if (config.missing_on_event_visits or not event_visit) and rng.random() < missingness["PRO"]:
                 ph_global = np.nan
-            if not event_visit and rng.random() < missingness["PRO"]:
+            if (config.missing_on_event_visits or not event_visit) and rng.random() < missingness["PRO"]:
                 pain = np.nan
 
             bdmard = int(2 if post_switch else 1)
@@ -200,9 +267,9 @@ def _reverse_engineer_visits(
                 "pat_ID": pat_id,
                 "Visit_months_from_diagnosis": float(month),
                 "Age_diagnosis": int(row.Age_diagnosis),
-                "Sex": int(row.Sex),
-                "RF_positivity": int(row.RF_positivity),
-                "anti_CCP": int(row.anti_CCP),
+                "Sex": None if "Sex" in missing_covariates else int(row.Sex),
+                "RF_positivity": None if "RF_positivity" in missing_covariates else int(row.RF_positivity),
+                "anti_CCP": None if "anti_CCP" in missing_covariates else int(row.anti_CCP),
                 "DAS28": das28,
                 "Pat_global": pat_global,
                 "Pain": pain,
@@ -247,6 +314,8 @@ def generate_partitioned_strata_fit_datasets(config: SyntheticConfig) -> list[pd
         seed=config.seed,
         event_profile=config.event_profile,
         signal_profile=config.signal_profile,
+        config=config,
+        site_index=np.arange(total_patients) // config.patients_per_node,
     )
 
     partitions: list[pd.DataFrame] = []
@@ -263,6 +332,7 @@ def generate_partitioned_strata_fit_datasets(config: SyntheticConfig) -> list[pd
             seed=config.seed + node_index * 17,
             missingness_profile=config.missingness_profile,
             site_shift=site_shift,
+            config=config,
         )
         partitions.append(node_rows)
 

@@ -247,14 +247,6 @@ def _node_manifest(path: Path) -> dict[str, Any]:
     }
 
 
-def _quality_pass(overall_signal: dict[str, Any], min_c_index: float, max_logrank_p: float) -> bool:
-    c_index = overall_signal.get("c_index")
-    logrank_p = overall_signal.get("logrank_p")
-    if c_index is None or logrank_p is None:
-        return False
-    return c_index >= min_c_index and logrank_p <= max_logrank_p
-
-
 def _build_manifest(
     *,
     paths: list[Path],
@@ -262,29 +254,21 @@ def _build_manifest(
     patients_per_node: int,
     seed: int,
     rows_per_node: int,
-    min_c_index: float,
-    max_logrank_p: float,
-    attempt: int,
 ) -> dict[str, Any]:
     nodes = [_node_manifest(path) for path in paths]
     combined = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
+    # Signal metrics are recorded for information only. The data set is fixed
+    # by its predetermined seed and is never re-drawn because of them (G01-13).
     overall_signal = _signal_metrics(combined)
-    quality_passed = _quality_pass(overall_signal, min_c_index=min_c_index, max_logrank_p=max_logrank_p)
 
     return {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "attempt": attempt,
         "config": {
             "node_count": node_count,
             "patients_per_node": patients_per_node,
             "seed": seed,
             "rows_per_node": rows_per_node,
         },
-        "quality_targets": {
-            "min_c_index": min_c_index,
-            "max_logrank_p": max_logrank_p,
-        },
-        "quality_passed": quality_passed,
         "overall": {
             "rows": int(len(combined)),
             "unique_patients": int(combined["pat_ID"].nunique()) if "pat_ID" in combined.columns else None,
@@ -302,9 +286,6 @@ def main() -> None:
     parser.add_argument("--patients-per-node", type=int, default=36)
     parser.add_argument("--seed", type=int, default=20260318)
     parser.add_argument("--rows-per-node", type=int, default=0)
-    parser.add_argument("--min-c-index", type=float, default=0.60)
-    parser.add_argument("--max-logrank-p", type=float, default=0.10)
-    parser.add_argument("--max-attempts", type=int, default=8)
     parser.add_argument("--manifest-path", default="")
     parser.add_argument("--scenario", default="")
     args = parser.parse_args()
@@ -324,10 +305,10 @@ def main() -> None:
 
     selected_paths: list[Path] = []
     selected_manifest: dict[str, Any] | None = None
-    skip_quality_loop = False
+    truth_table_scenario = False
 
     if scenario_config and scenario_config["name"] == "d2t_criteria_truth_table":
-        skip_quality_loop = True
+        truth_table_scenario = True
         path = output_dir / "data_bucket1.csv"
         generate_d2t_truth_table_dataset().to_csv(path, index=False)
         selected_paths = [path]
@@ -337,9 +318,6 @@ def main() -> None:
             patients_per_node=8,
             seed=args.seed,
             rows_per_node=args.rows_per_node,
-            min_c_index=args.min_c_index,
-            max_logrank_p=args.max_logrank_p,
-            attempt=1,
         )
         selected_manifest["scenario"] = {
             key: value
@@ -347,54 +325,39 @@ def main() -> None:
             if key not in {"model_configs"}
         }
 
-    for attempt in range(1, args.max_attempts + 1):
-        if skip_quality_loop:
-            break
-        candidate_seed = args.seed + (attempt - 1)
+    if not truth_table_scenario:
+        # One predetermined seed per scenario; no re-drawing (G01-13).
         paths = write_partitioned_csv(
             output_dir=output_dir,
             config=SyntheticConfig(
                 node_count=args.node_count,
                 patients_per_node=args.patients_per_node,
-                seed=candidate_seed,
-                missingness_profile=data_profile.get("missingness_profile", "baseline"),
-                event_profile=data_profile.get("event_profile", "adequate"),
-                signal_profile=data_profile.get("signal_profile", "strong"),
-                site_heterogeneity=bool(data_profile.get("site_heterogeneity", False)),
+                seed=args.seed,
+                **data_profile,
             ),
         )
         for path in paths:
             _truncate_to_rows(path, args.rows_per_node)
 
-        manifest = _build_manifest(
+        selected_manifest = _build_manifest(
             paths=paths,
             node_count=args.node_count,
             patients_per_node=args.patients_per_node,
-            seed=candidate_seed,
+            seed=args.seed,
             rows_per_node=args.rows_per_node,
-            min_c_index=args.min_c_index,
-            max_logrank_p=args.max_logrank_p,
-            attempt=attempt,
         )
         if scenario_config:
-            manifest["scenario"] = {
+            selected_manifest["scenario"] = {
                 key: value
                 for key, value in scenario_config.items()
                 if key not in {"model_configs"}
             }
         selected_paths = paths
-        selected_manifest = manifest
-
-        signal = manifest["overall"]["signal"]
+        signal = selected_manifest["overall"]["signal"]
         print(
-            "attempt "
-            f"{attempt}: seed={candidate_seed} "
-            f"c_index={signal.get('c_index')} "
-            f"logrank_p={signal.get('logrank_p')} "
-            f"quality_passed={manifest['quality_passed']}"
+            f"seed={args.seed} c_index={signal.get('c_index')} "
+            f"logrank_p={signal.get('logrank_p')} (recorded, not used to select data)"
         )
-        if manifest["quality_passed"]:
-            break
 
     if selected_manifest is None:
         raise RuntimeError("No manifest produced during data generation")

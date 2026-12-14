@@ -98,8 +98,6 @@ def run_model(
     result = run_local_meta_algorithm(
         datasets,
         columns=scenario["imputation_columns"],
-        run_validation=True,
-        model_name="PatientData",
         imputation_strategy=scenario["imputation_strategy"],
         final_model=model,
         final_model_config=scenario["model_configs"][model],
@@ -110,8 +108,6 @@ def run_model(
         "scenario": name,
         "final_model": result["final_model"],
         "organization_count": len(result["organizations"]),
-        "validation_count": len(result["validation"]),
-        "validations_passed": all(item.get("validation_passed") for item in result["validation"]),
     }
     if model == "sklearn_linear":
         checks["coef_count"] = len(result["final_result"]["model_attributes"]["coef_"][0])

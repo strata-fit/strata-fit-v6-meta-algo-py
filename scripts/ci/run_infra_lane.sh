@@ -10,7 +10,7 @@ IMAGE_REPO="${V6_ALGO_REPO:-localhost:5001/strata-fit-v6-meta-algo}"
 IMAGE="${IMAGE_REPO}:${IMAGE_TAG}"
 INFRA_PROFILE="${V6_INFRA_PROFILE:-baseline}"
 INFRA_ENV_DIR="${V6_INFRA_ENV_DIR:-/tmp/strata-meta-infra-${RUN_ID}}"
-PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3}}"
+PYTHON_BOOTSTRAP="${PYTHON_BOOTSTRAP:-${PYTHON_BIN:-python3.11}}"
 
 mkdir -p "$ARTIFACT_DIR/scenarios"
 start_epoch="$(date +%s)"

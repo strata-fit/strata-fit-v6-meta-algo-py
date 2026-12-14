@@ -1,0 +1,12 @@
+# Reference scientific environment (Python 3.11), selected in Gate 01 (WP1).
+# Exact versions of the packages that determine numerical results. Used as a pip
+# constraints file (pip install -c constraints.txt ...) by the Dockerfile and the CI
+# environment scripts, so the algorithm image and local test environments compute
+# with the same libraries. Other dependencies keep the lower bounds in pyproject.toml.
+# Evidence: strata-work/evidence/g01/results/env/ (NumPy 1.26.0 vs 2.4.6 comparison).
+numpy==2.4.6
+pandas==3.0.6
+scipy==1.17.1
+scikit-learn==1.9.1
+joblib==1.6.0
+threadpoolctl==3.8.0

@@ -28,7 +28,6 @@ DEFAULT_EVENT_DEFINITION = "d2t_ra_v2026_selected_v1"
 @dataclass(frozen=True)
 class D2TDefinitionConfig:
     identifier: str
-    label: str
     min_moa: int = 2
     require_activity: bool = True
     use_rolling_activity: bool = True
@@ -38,53 +37,65 @@ class D2TDefinitionConfig:
     require_time_since_last_dmard: bool = True
     within_years_from_diagnosis: int | None = None
 
+    @property
+    def label(self) -> str:
+        """Human-readable definition, generated from the same parameters that
+        derive_d2t_ra_visit_flags uses, so the text cannot drift from the code
+        (G01-10). CRP is shown without a unit: the unit is decision M-01."""
+        moa = f"csDMARD then >={self.min_moa} b/tsDMARD MOAs"
+        if self.require_time_since_last_dmard:
+            moa += f" (latest >=6 months if exactly {self.min_moa})"
+        if self.within_years_from_diagnosis is not None:
+            moa += f" within {self.within_years_from_diagnosis} years of diagnosis"
+        parts = [moa]
+        if self.require_activity:
+            das28 = "2-visit mean DAS28 > 3.2" if self.use_rolling_activity else "DAS28 > 3.2"
+            crp = (" or 2-visit mean CRP > 1.0" if self.use_rolling_activity else " or CRP > 1.0") if self.include_crp_activity else ""
+            parts.append(f"({das28}{crp} or new MOA)")
+        if self.require_problematic:
+            parts.append(f"patient or physician global > {self.vas_threshold:g}")
+        text = " + ".join(parts)
+        return f"Selected definition: {text}" if self.identifier == DEFAULT_EVENT_DEFINITION else text
+
 
 DEFINITION_SENSITIVITY_CONFIGS: tuple[D2TDefinitionConfig, ...] = (
     D2TDefinitionConfig(
         identifier="d2t_candidate_1_moa2",
-        label=">=2 b/tsDMARD MOAs",
         require_activity=False,
         include_crp_activity=False,
         require_problematic=False,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_2_moa2_das28",
-        label=">=2 MOAs + DAS28 > 3.2",
         use_rolling_activity=False,
         include_crp_activity=False,
         require_problematic=False,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_3_moa2_das28_vas50",
-        label=">=2 MOAs + DAS28 > 3.2 + VAS > 50",
         use_rolling_activity=False,
         include_crp_activity=False,
     ),
     D2TDefinitionConfig(
         identifier=DEFAULT_EVENT_DEFINITION,
-        label="Selected definition: >=2 MOAs + rolling DAS28/CRP + VAS > 50",
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_5_moa2_rolling_vas75",
-        label=">=2 MOAs + rolling DAS28/CRP + VAS >= 75",
         vas_threshold=75.0,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_6_moa3",
-        label=">=3 MOAs + rolling DAS28/CRP + VAS >= 75",
         min_moa=3,
         require_time_since_last_dmard=False,
         vas_threshold=75.0,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_7_moa2_within10y",
-        label=">=2 MOAs within 10 years + rolling DAS28/CRP + VAS >= 75",
         within_years_from_diagnosis=10,
         vas_threshold=75.0,
     ),
     D2TDefinitionConfig(
         identifier="d2t_candidate_8_moa2_within5y",
-        label=">=2 MOAs within 5 years + rolling DAS28/CRP + VAS >= 75",
         within_years_from_diagnosis=5,
         vas_threshold=75.0,
     ),
@@ -102,8 +113,8 @@ def compute_unique_dmards(df: pd.DataFrame) -> pd.Series:
     df["tsDMARD_binary"] = df["tsDMARD"].apply(
         lambda value: np.nan if pd.isna(value) else (1 if float(value) > 0 else 0)
     )
-    prev_b = _safe_numeric(df["N_prev_bDMARD"]) if "N_prev_bDMARD" in df.columns else pd.Series(0.0, index=df.index)
-    prev_t = _safe_numeric(df["N_prev_tsDMARD"]) if "N_prev_tsDMARD" in df.columns else pd.Series(0.0, index=df.index)
+    prev_b = _safe_numeric(df["N_prev_bDMARD"])
+    prev_t = _safe_numeric(df["N_prev_tsDMARD"])
     current_b = _safe_numeric(df["bDMARD"]).fillna(0).gt(0).astype(int)
     current_t = df["tsDMARD_binary"].fillna(0).gt(0).astype(int)
     df["history_moa_floor"] = prev_b.fillna(0) + prev_t.fillna(0) + current_b + current_t
@@ -128,10 +139,10 @@ def compute_unique_dmards(df: pd.DataFrame) -> pd.Series:
 
 
 def _has_csdmard_exposure(row: pd.Series) -> bool:
-    if "N_prev_csDMARD" in row.index and pd.notna(row["N_prev_csDMARD"]) and float(row["N_prev_csDMARD"]) > 0:
+    if pd.notna(row["N_prev_csDMARD"]) and float(row["N_prev_csDMARD"]) > 0:
         return True
     for column in ("csDMARD1", "csDMARD2", "csDMARD3"):
-        if column in row.index and pd.notna(row[column]) and float(row[column]) > 0:
+        if pd.notna(row[column]) and float(row[column]) > 0:
             return True
     return False
 
@@ -189,6 +200,35 @@ def _normalize_year_floor(df: pd.DataFrame) -> pd.DataFrame:
 #     return df[df["pat_ID"].isin(set(eligible_ids.tolist()))].copy()
 
 
+# Raw columns read by the D2T derivation, and therefore by KM, Cox, prevalence
+# and characteristics. They are a subset of the STRATA-FIT data schema
+# (strata-fit-data-schema main ec3a308c45024809b180deb9b3a3fc6f661a7f74,
+# settings version 0.2.1-rc1, PatientData), where all of them are numeric.
+# Value ranges, codes and the remaining schema columns (including the *_ATC
+# columns, which this analysis does not use) are checked by the STRATA-FIT data
+# validator before analysis. This check only turns an absent or non-numeric
+# column into a clear error: an absent csDMARD1-3 / N_prev_* column used to
+# count silently as "no exposure", so the node contributed no D2T events.
+D2T_REQUIRED_COLUMNS = (
+    "pat_ID", "Visit_months_from_diagnosis", "Year_diagnosis",
+    "DAS28", "CRP", "Pat_global", "Ph_global",
+    "csDMARD1", "csDMARD2", "csDMARD3", "N_prev_csDMARD",
+    "bDMARD", "N_prev_bDMARD", "tsDMARD", "N_prev_tsDMARD",
+)
+
+
+def require_d2t_columns(df: pd.DataFrame) -> None:
+    missing = [column for column in D2T_REQUIRED_COLUMNS if column not in df.columns]
+    if missing:
+        raise ValueError(f"Dataset is missing required STRATA-FIT columns: {missing}")
+    not_numeric = [
+        column for column in D2T_REQUIRED_COLUMNS[1:]  # pat_ID may be any identifier
+        if (df[column].notna() & _safe_numeric(df[column]).isna()).any()
+    ]
+    if not_numeric:
+        raise ValueError(f"STRATA-FIT columns have non-numeric values: {not_numeric}")
+
+
 def derive_d2t_ra_visit_flags(
     df: pd.DataFrame,
     *,
@@ -198,6 +238,7 @@ def derive_d2t_ra_visit_flags(
 ) -> pd.DataFrame:
     """Return visit-level D2T RA criteria and event flags for a versioned definition."""
     config = get_d2t_definition_config(event_definition)
+    require_d2t_columns(df)
     # Flags are computed on the full visit history (as in the local analysis)
     ordered = df.sort_values(["pat_ID", "Visit_months_from_diagnosis"]).copy()
     # if apply_patient_eligibility:
@@ -472,6 +513,20 @@ def strata_fit_data_to_cox_input(
     return cox_df[selected]
 
 
+def _require_codes(values: pd.Series, name: str, *, allowed: set[float] | None = None) -> None:
+    """Fail on values that are not valid category codes (missing is allowed).
+
+    A fractional or unknown code (e.g. Sex 2/3 after mean imputation) would
+    otherwise be coded silently as one of the categories.
+    """
+    present = values.dropna()
+    invalid = present[~present.isin(allowed)] if allowed is not None else present[present % 1 != 0]
+    if not invalid.empty:
+        raise ValueError(
+            f"{name} has values that are not valid category codes: {sorted(invalid.unique().tolist())[:5]}"
+        )
+
+
 def derive_paper_cox_covariates(df: pd.DataFrame) -> pd.DataFrame:
     """Add the pre-specified categorical Cox contrasts as numeric indicators."""
     out = df.copy()
@@ -479,6 +534,17 @@ def derive_paper_cox_covariates(df: pd.DataFrame) -> pd.DataFrame:
     rf = _safe_numeric(out["RF_positivity"])
     anti_ccp = _safe_numeric(out["anti_CCP"])
     year = _safe_numeric(out["Year_diagnosis"])
+    for values, name in ((sex, "Sex"), (rf, "RF_positivity"), (anti_ccp, "anti_CCP")):
+        _require_codes(values, name, allowed={0.0, 1.0})
+    _require_codes(year, "Year_diagnosis")
+    # The categories end at 2024. A later year matches no indicator and would
+    # be counted in the < 2006 reference group (G01-09); bounds are a
+    # clinical decision, so fail instead of guessing a category.
+    if (year > 2024).any():
+        raise ValueError(
+            "Year_diagnosis after 2024 is outside the defined Cox categories "
+            "(<2006, 2006-2010, 2011-2015, 2016-2024)"
+        )
     out["Sex_Female"] = np.where(sex.isna(), np.nan, (sex == 1).astype(float))
     missing = (
         out["_serology_missing_original"].fillna(False).astype(bool)

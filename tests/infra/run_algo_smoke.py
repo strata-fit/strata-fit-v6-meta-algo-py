@@ -100,9 +100,27 @@ def wait_for_terminal(client: Client, task_id: int, timeout_s: int) -> str:
             print(f"task {task_id} status: {current}")
             status = current
         if current in TERMINAL_STATUSES:
+            if current != "completed":
+                print_failed_run_logs(client, task_id)
             return current
         time.sleep(2)
     raise TimeoutError(f"Task {task_id} did not finish before timeout")
+
+
+def print_failed_run_logs(client: Client, task_id: int) -> None:
+    """Print the logs of a failed task and its failed child runs.
+
+    The infrastructure is torn down when the smoke run exits, so this is the
+    only place where the algorithm's traceback can still be read.
+    """
+    task_ids = [task_id] + [child["id"] for child in get_child_tasks(client, task_id)]
+    for current_id in task_ids:
+        for run in client.run.from_task(current_id).get("data", []):
+            if run.get("status") == "completed":
+                continue
+            log = (run.get("log") or "").splitlines()
+            print(f"--- task {current_id} run {run.get('id')} status {run.get('status')}: last {min(len(log), 80)} log lines")
+            print("\n".join(log[-80:]))
 
 
 def get_child_tasks(client: Client, parent_task_id: int) -> list[dict[str, Any]]:
@@ -212,8 +230,6 @@ def _build_linear_input(
         "method": "main",
         "kwargs": {
             "columns": imputation_columns,
-            "run_validation": True,
-            "model_name": "PatientData",
             "imputation_strategy": imputation_strategy,
             "final_model": "sklearn_linear",
             "organizations": org_ids,
@@ -234,8 +250,6 @@ def _build_cox_input(
         "method": "main",
         "kwargs": {
             "columns": imputation_columns,
-            "run_validation": True,
-            "model_name": "PatientData",
             "imputation_strategy": imputation_strategy,
             "final_model": "cox",
             "organizations": org_ids,
@@ -256,8 +270,6 @@ def _build_km_input(
         "method": "main",
         "kwargs": {
             "columns": imputation_columns,
-            "run_validation": True,
-            "model_name": "PatientData",
             "imputation_strategy": imputation_strategy,
             "final_model": "km",
             "organizations": org_ids,
@@ -266,11 +278,78 @@ def _build_km_input(
     }
 
 
+def _build_survival_bundle_input(
+    org_ids: list[int],
+    *,
+    imputation_columns: list[str],
+    imputation_strategy: str,
+    final_model_config: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "master": True,
+        "method": "main",
+        "kwargs": {
+            "columns": imputation_columns,
+            "imputation_strategy": imputation_strategy,
+            "final_model": "survival_bundle",
+            "organizations": org_ids,
+            "final_model_config": final_model_config,
+        },
+    }
+
+
+def _numeric_leaves(value: Any, path: str = "") -> dict[str, Any]:
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            out.update(_numeric_leaves(item, f"{path}.{key}"))
+        return out
+    if isinstance(value, list):
+        out = {}
+        for index, item in enumerate(value):
+            out.update(_numeric_leaves(item, f"{path}[{index}]"))
+        return out
+    return {path: value}
+
+
+def _assert_survival_bundle_equal(mock_result: dict[str, Any], infra_result: dict[str, Any]) -> float:
+    """Every field of the in-process and Vantage6 bundle must agree.
+
+    Organisation ids differ by construction (in-process ids are 0..n-1) and
+    are not compared. Numbers must agree to 1e-9 (summation order only).
+    All mismatches are reported.
+    """
+    ignored = ("organization", "organisations")
+
+    def canonical(result: dict[str, Any]) -> dict[str, Any]:
+        final = result["final_result"]
+        return {k: v for k, v in _numeric_leaves(final).items() if not any(i in k for i in ignored)}
+
+    mock, infra = canonical(mock_result), canonical(infra_result)
+    if mock.keys() != infra.keys():
+        raise RuntimeError(f"survival_bundle fields differ: {sorted(set(mock) ^ set(infra))[:10]}")
+    worst = 0.0
+    mismatches: list[str] = []
+    for key, expected in mock.items():
+        actual = infra[key]
+        if isinstance(expected, float) or isinstance(actual, float):
+            if not np.isclose(expected, actual, rtol=0, atol=1e-9, equal_nan=True):
+                mismatches.append(f"{key}: mock={expected} infra={actual}")
+            elif not (np.isnan(expected) and np.isnan(actual)):
+                worst = max(worst, abs(float(expected) - float(actual)))
+        elif expected != actual:
+            mismatches.append(f"{key}: mock={expected!r} infra={actual!r}")
+    if mismatches:
+        raise RuntimeError(f"survival_bundle: {len(mismatches)} of {len(mock)} fields differ: {mismatches[:20]}")
+    return worst
+
+
 def _build_mock_reference(
     data_paths: list[Path],
     run_linear: bool,
     run_cox: bool,
     run_km: bool,
+    run_survival_bundle: bool,
     *,
     imputation_columns: list[str],
     imputation_strategy: str,
@@ -283,7 +362,6 @@ def _build_mock_reference(
         out["sklearn_linear"] = run_local_meta_algorithm(
             datasets,
             columns=imputation_columns,
-            run_validation=True,
             imputation_strategy=imputation_strategy,
             final_model="sklearn_linear",
             final_model_config=model_configs["sklearn_linear"],
@@ -292,7 +370,6 @@ def _build_mock_reference(
         out["cox"] = run_local_meta_algorithm(
             datasets,
             columns=imputation_columns,
-            run_validation=True,
             imputation_strategy=imputation_strategy,
             final_model="cox",
             final_model_config=model_configs["cox"],
@@ -301,10 +378,17 @@ def _build_mock_reference(
         out["km"] = run_local_meta_algorithm(
             datasets,
             columns=imputation_columns,
-            run_validation=True,
             imputation_strategy=imputation_strategy,
             final_model="km",
             final_model_config=model_configs["km"],
+        )
+    if run_survival_bundle:
+        out["survival_bundle"] = run_local_meta_algorithm(
+            datasets,
+            columns=imputation_columns,
+            imputation_strategy=imputation_strategy,
+            final_model="survival_bundle",
+            final_model_config=model_configs["survival_bundle"],
         )
     return out
 
@@ -326,7 +410,8 @@ def _assert_cox_similarity(mock_result: dict[str, Any], infra_result: dict[str, 
 
     mock_coef = mock_table["Coef"].to_numpy(dtype=float)
     infra_coef = infra_table["Coef"].to_numpy(dtype=float)
-    if not np.allclose(mock_coef, infra_coef, rtol=1e-4, atol=1e-4):
+    # Non-estimable terms are NaN on both sides (G01-03).
+    if not np.allclose(mock_coef, infra_coef, rtol=1e-4, atol=1e-4, equal_nan=True):
         raise RuntimeError(f"Cox coefficient mismatch mock={mock_coef} infra={infra_coef}")
 
 
@@ -361,6 +446,7 @@ def main() -> None:
     run_linear = env_bool("V6_RUN_LINEAR", True)
     run_cox = env_bool("V6_RUN_COX", True)
     run_km = env_bool("V6_RUN_KM", True)
+    run_survival_bundle = False
     scenario_name = os.getenv("V6_SCENARIO_NAME", "infra_smoke")
     scenario_config = _load_scenario(scenario_name)
     result_artifact = os.getenv("V6_RESULT_ARTIFACT", "").strip()
@@ -390,6 +476,7 @@ def main() -> None:
         run_linear = "sklearn_linear" in models
         run_cox = "cox" in models
         run_km = "km" in models
+        run_survival_bundle = "survival_bundle" in models
         imputation_strategy = scenario_config["imputation_strategy"]
         imputation_columns = scenario_config["imputation_columns"]
         model_configs = scenario_config["model_configs"]
@@ -408,7 +495,7 @@ def main() -> None:
         if not path.exists():
             raise FileNotFoundError(f"Missing data partition: {path}")
 
-    if not run_linear and not run_cox and not run_km:
+    if not run_linear and not run_cox and not run_km and not run_survival_bundle:
         raise ValueError("Enable at least one of V6_RUN_LINEAR, V6_RUN_COX, or V6_RUN_KM")
 
     print("building mock baseline on the same partitions")
@@ -417,6 +504,7 @@ def main() -> None:
         run_linear,
         run_cox,
         run_km,
+        run_survival_bundle,
         imputation_columns=imputation_columns,
         imputation_strategy=imputation_strategy,
         model_configs=model_configs,
@@ -461,6 +549,7 @@ def main() -> None:
         "run_linear": run_linear,
         "run_cox": run_cox,
         "run_km": run_km,
+        "run_survival_bundle": run_survival_bundle,
         "imputation_strategy": imputation_strategy,
         "imputation_columns": imputation_columns,
         "model_configs": model_configs,
@@ -576,6 +665,50 @@ def main() -> None:
             "included_organizations": decoded.get("final_result", {}).get("included_organizations", []),
         }
         print(f"km task {task_id} validated and matched mock baseline")
+
+    if run_survival_bundle:
+        task, master = create_task_with_master_fallback(
+            client=client,
+            collab_id=collab_id,
+            master_candidates=master_candidates,
+            org_map=org_map,
+            name=f"meta-survival-bundle-{node_count}nodes",
+            image=image,
+            description="meta survival_bundle smoke",
+            input_=_build_survival_bundle_input(
+                org_ids,
+                imputation_columns=imputation_columns,
+                imputation_strategy=imputation_strategy,
+                final_model_config=model_configs["survival_bundle"],
+            ),
+        )
+        task_id = task["id"]
+        print(f"created survival_bundle task {task_id} orgs={selected} master={master}")
+        status = wait_for_terminal(client, task_id, timeout_s)
+        if status != "completed":
+            raise RuntimeError(f"survival_bundle task {task_id} finished with status '{status}'")
+
+        decoded = fetch_decoded_result(client, task_id)
+        if decoded.get("final_model") != "survival_bundle":
+            raise RuntimeError(f"survival_bundle task {task_id} wrong final_model: {decoded.get('final_model')}")
+
+        max_difference = _assert_survival_bundle_equal(mock_results["survival_bundle"], decoded)
+        assert_all_child_runs_completed(client, task_id)
+        final = decoded["final_result"]
+        summary["tasks"]["survival_bundle"] = {
+            "task_id": task_id,
+            "status": status,
+            "final_model": decoded.get("final_model"),
+            "child_runs_completed": True,
+            "max_abs_difference_vs_in_process": max_difference,
+            "cox_status": final["cox"]["status"],
+            "cox_n_observations": final["cox"]["n_observations"],
+            "cox_n_events": final["cox"]["n_events"],
+            "cox_coefficients": {c["variable"]: c["coef"] for c in final["cox"]["coefficients"]},
+            "km_5y_cumulative_incidence": final["incidence"]["five_year_cumulative_incidence"],
+            "d2t_patients_characteristics": final["d2t_characteristics"]["d2t_patients"],
+        }
+        print(f"survival_bundle task {task_id} validated; max |infra - in-process| {max_difference:.1e}")
 
     if result_artifact:
         _write_artifact(result_artifact, summary)

@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, Any
 __all__ = [
     "main",
     "run_local_meta_algorithm",
-    "validate_partial",
     "imputation_compute_partial",
     "impute_and_train_sklearn_linear",
     "cox_get_unique_event_times_imputed",
@@ -36,7 +35,6 @@ if TYPE_CHECKING:
         km_get_unique_event_times_imputed,
         d2t_characteristics,
         prevalence_by_year_imputed,
-        validate_partial,
     )
 
 
@@ -47,7 +45,6 @@ def __getattr__(name: str) -> Any:
         return getattr(central, name)
 
     if name in {
-        "validate_partial",
         "imputation_compute_partial",
         "impute_and_train_sklearn_linear",
         "cox_get_unique_event_times_imputed",

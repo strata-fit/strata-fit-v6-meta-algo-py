@@ -67,9 +67,9 @@ def _build_legacy_final_model_config(
     named_arguments=[
         "columns",
         "organizations",
-        "model_name",
         "run_validation",
         "imputation_strategy",
+        "imputation_max_iter",
         "final_model",
         "final_model_config",
         "predictors",
@@ -88,9 +88,9 @@ def main(
     *,
     columns: List[str],
     organizations: Optional[List[int]] = None,
-    model_name: Optional[str] = None,
-    run_validation: bool = True,
+    run_validation: bool = False,
     imputation_strategy: str = "mean",
+    imputation_max_iter: int = 5,
     final_model: str = "sklearn_linear",
     final_model_config: Optional[Dict[str, Any]] = None,
     predictors: Optional[List[str]] = None,
@@ -106,6 +106,14 @@ def main(
     output_path: str | Path | None = None,
     client: Any = None,
 ) -> Dict[str, Any]:
+    if run_validation:
+        # Removed input. The federated runtime silently drops unknown named
+        # arguments, so a caller that still requests validation must be told.
+        raise ValueError(
+            "run_validation is no longer supported: the meta-algorithm does not "
+            "validate data. Validate each node's dataset with the STRATA-FIT data "
+            "validator (task method 'validate_data') before running the analysis."
+        )
     resolved_final_model = FinalModelEnum(final_model)
     resolved_final_config = final_model_config or _build_legacy_final_model_config(
         resolved_final_model,
@@ -130,9 +138,8 @@ def main(
         raw_input={
             "columns": columns,
             "organizations": organizations,
-            "model_name": model_name,
-            "run_validation": run_validation,
             "imputation_strategy": imputation_strategy,
+            "imputation_max_iter": imputation_max_iter,
             "final_model": resolved_final_model,
             "final_model_config": resolved_final_config,
         },

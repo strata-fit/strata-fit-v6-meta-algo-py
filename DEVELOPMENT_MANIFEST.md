@@ -23,7 +23,10 @@ This manifest captures the repeated setup/debug issues encountered while validat
 These are the signoff-critical external pins still in use:
 
 - `v6-federated-algo-core-v6`: `c29dd63f40c6e3997a0865cb0cbc81dd9ce02a60`
-- `strata-fit-data-schema` (validator pkg): `c77d319b6539bdc48314738981b5bde478d2bacd`
+
+The meta-algorithm no longer depends on `strata-fit-data-schema` or `dynaconf`
+(validation moved out of the algorithm; see README). Items 1 and 3 above and the
+validator/`dynaconf` lines below are historical.
 
 ## Important Limitation
 The remaining external signoff path still depends on git-sourced packages rather than immutable PyPI releases.
@@ -43,7 +46,7 @@ Use explicit order and `--no-deps` for conflict-prone git packages.
 2. Install stable runtime/tooling primitives:
 ```bash
 .venv/bin/python -m pip install \
-  dynaconf requests PyJWT pydantic \
+  requests PyJWT pydantic \
   pandas numpy scipy scikit-learn \
   pytest pytest-mock vantage6-client pip-audit bandit
 ```
@@ -51,15 +54,12 @@ Use explicit order and `--no-deps` for conflict-prone git packages.
 3. Install pinned algorithm/runtime git deps without transitive re-resolution:
 ```bash
 .venv/bin/python -m pip install --no-deps \
-  "v6-federated-algo-core-py @ https://github.com/mdw-nl/v6-federated-algo-core-v6/archive/c29dd63f40c6e3997a0865cb0cbc81dd9ce02a60.tar.gz" \
-  "strata-fit-v6-data-validator-py @ https://github.com/strata-fit/strata-fit-data-schema/archive/c77d319b6539bdc48314738981b5bde478d2bacd.tar.gz"
+  "v6-federated-algo-core-py @ https://github.com/mdw-nl/v6-federated-algo-core-v6/archive/c29dd63f40c6e3997a0865cb0cbc81dd9ce02a60.tar.gz"
 ```
 
 4. Verify critical imports before tests:
 ```bash
 .venv/bin/python - <<'PY'
-import dynaconf
-import strata_fit_v6_data_validator_py
 import strata_fit_v6_meta_algo_py
 print("imports_ok")
 PY

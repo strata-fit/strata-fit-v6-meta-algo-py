@@ -1,14 +1,11 @@
 import math
-import os
 import warnings
 from importlib import import_module
 from inspect import Parameter, signature
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
-from scipy.linalg import solve
 from scipy.stats import chi2, norm
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.linear_model import LogisticRegression
@@ -57,38 +54,20 @@ from .contracts import (
     PrevalenceByYearImputedOutput,
     SklearnLinearFinalConfig,
     SurvivalBundleFinalConfig,
-    ValidatePartialInput,
-    ValidatePartialOutput,
 )
 from .cox import (
     ComputeSummedZInput as CoxComputeSummedZInput,
     GetUniqueEventTimesInput as CoxGetUniqueEventTimesInput,
     PerformIterationInput as CoxPerformIterationInput,
     compute_derivatives,
+    find_non_estimable_terms,
     compute_summed_z_handler as cox_compute_summed_z_handler,
     get_unique_event_times_handler as cox_get_unique_event_times_handler,
     perform_iteration_handler as cox_perform_iteration_handler,
 )
 
 
-def _bootstrap_validator_config_path() -> None:
-    # The validator package reads CONFIG_PATH at import-time via Dynaconf. In
-    # algorithm containers the working directory is not the project root, so
-    # default "config/" lookup can fail unless we point to the installed package.
-    if os.getenv("CONFIG_PATH"):
-        return
-    try:
-        import config as validator_config_pkg
-    except Exception:
-        return
-
-    config_dir = Path(validator_config_pkg.__file__).resolve().parent
-    os.environ["CONFIG_PATH"] = str(config_dir)
-
-
-_bootstrap_validator_config_path()
-
-from .imputation import ImputationStrategyEnum, STRATEGY_REGISTRY
+from .imputation import ImputationStrategyEnum, STRATEGY_REGISTRY, fit_mice_model, require_imputable_columns
 from .log import info, warn
 from .preprocessing import (
     DEFAULT_EVENT_DEFINITION,
@@ -103,9 +82,7 @@ from .preprocessing import (
     strata_fit_data_to_cox_input,
     strata_fit_data_to_km_input,
 )
-from .validator import load_data_models_from_settings, validate_csv
 
-MAX_N_THRESHOLD_RETRIES = 3
 LARGE_VALUE_WARNING_THRESHOLD = 10.0
 MINIMUM_ORGANIZATIONS = 1
 COX_TERM_LABELS = {
@@ -301,29 +278,6 @@ def _train_local_sklearn_linear(
     return {"model_attributes": model_attributes, "size": int(X.shape[0])}
 
 
-def validate_partial_handler(
-    data: ValidatePartialInput,
-    context: Optional[MethodContext] = None,
-) -> Dict[str, Any]:
-    if context is None:
-        raise RuntimeError("Method context is required for validate_partial")
-
-    df = _get_dataframe(context)
-    models = load_data_models_from_settings()
-    target = data.model_name or next(iter(models.keys()))
-    model = models[target]
-
-    _, errors = validate_csv(df, model)
-    total_rows = len(df.index)
-    total_errors = len(errors)
-    return {
-        "total_rows": total_rows,
-        "total_errors": total_errors,
-        "error_rate_per_row": (total_errors / total_rows) if total_rows else 0.0,
-        "validation_passed": total_errors == 0,
-    }
-
-
 def imputation_compute_partial_handler(
     data: ImputationComputePartialInput,
     context: Optional[MethodContext] = None,
@@ -335,7 +289,7 @@ def imputation_compute_partial_handler(
     strategy = _coerce_strategy(data.imputation_strategy)
     imputer_cls = STRATEGY_REGISTRY[strategy]
     imputer = imputer_cls()
-    result = imputer.compute(df, data.columns)
+    result = imputer.compute(df, data.columns, global_state=data.global_state)
     if isinstance(result, dict):
         return result
     if hasattr(result, "to_dict"):
@@ -386,7 +340,7 @@ def cox_get_unique_event_times_imputed_handler(
             imputed,
             time_col=data.time_col,
             outcome_col=data.outcome_col,
-            expl_vars=[],
+            expl_vars=data.expl_vars,
             event_definition=data.event_definition,
         )
 
@@ -397,6 +351,7 @@ def cox_get_unique_event_times_imputed_handler(
     cox_input = CoxGetUniqueEventTimesInput(
         time_col=data.time_col,
         outcome_col=data.outcome_col,
+        expl_vars=data.expl_vars,
         minimum_events=data.minimum_events,
     )
     return cox_get_unique_event_times_handler(cox_input, context=cox_context)
@@ -420,6 +375,7 @@ def cox_compute_summed_z_imputed_handler(
     if data.preprocess_raw_data:
         imputed = strata_fit_data_to_cox_input(
             imputed,
+            time_col=data.time_col,
             outcome_col=data.outcome_col,
             expl_vars=data.expl_vars,
             event_definition=data.event_definition,
@@ -430,6 +386,7 @@ def cox_compute_summed_z_imputed_handler(
         meta={"df": imputed},
     )
     cox_input = CoxComputeSummedZInput(
+        time_col=data.time_col,
         outcome_col=data.outcome_col,
         expl_vars=data.expl_vars,
     )
@@ -455,6 +412,7 @@ def cox_perform_iteration_imputed_handler(
         imputed = strata_fit_data_to_cox_input(
             imputed,
             time_col=data.time_col,
+            outcome_col=data.outcome_col,
             expl_vars=data.expl_vars,
             event_definition=data.event_definition,
         )
@@ -465,6 +423,7 @@ def cox_perform_iteration_imputed_handler(
     )
     cox_input = CoxPerformIterationInput(
         time_col=data.time_col,
+        outcome_col=data.outcome_col,
         expl_vars=data.expl_vars,
         beta=data.beta,
         unique_time_events=data.unique_time_events,
@@ -850,14 +809,6 @@ def _aggregate_sklearn_linear_models(partials: List[Dict[str, Any]]) -> Dict[str
     return aggregated
 
 
-def _safe_inverse(matrix: np.ndarray) -> np.ndarray:
-    try:
-        return np.linalg.inv(matrix)
-    except np.linalg.LinAlgError:
-        warn("Matrix inversion failed; using pseudo-inverse")
-        return np.linalg.pinv(matrix)
-
-
 def _compute_log_likelihood(
     z_sum: pd.Series,
     beta: np.ndarray,
@@ -876,6 +827,34 @@ def _compute_log_likelihood(
     return linear_part - risk_set_part
 
 
+def _cox_without_model(
+    status: str,
+    message: str,
+    *,
+    included: List[int],
+    excluded: List[int],
+    n_observations: int = 0,
+    n_events: int = 0,
+) -> Dict[str, Any]:
+    """Result for a Cox request that yields no model: an explicit status and
+    no statistics (never placeholder zeros, HR 1 or p 1)."""
+    warn(message)
+    return {
+        "status": status,
+        "included_organizations": included,
+        "excluded_organizations": excluded,
+        "coefficients": [],
+        "overall_p_value": None,
+        "aic": None,
+        "log_likelihood": None,
+        "degrees_of_freedom": 0,
+        "n_observations": n_observations,
+        "n_events": n_events,
+        "converged": False,
+        "warnings": [message],
+    }
+
+
 def _run_cox_with_imputation(
     client: Any,
     org_ids: List[int],
@@ -883,12 +862,15 @@ def _run_cox_with_imputation(
     global_metrics: Dict[str, Any],
     strategy: ImputationStrategyEnum,
 ) -> Dict[str, Any]:
-    runner = TaskRunner(client)
-    ids = list(org_ids)
-    excluded_ids: List[int] = []
-    use_preprocess = bool(config.preprocess_raw_data)
-    retried_without_preprocess = False
+    """Federated Cox proportional-hazards model (Breslow ties, one shared
+    baseline hazard over all included nodes), fitted by Newton-Raphson on
+    the pooled partial likelihood.
 
+    Status values: "converged" and "not_converged" carry estimates;
+    "no_eligible_organizations", "no_events", "no_estimable_terms" and
+    "numerical_failure" carry none.
+    """
+    runner = TaskRunner(client)
     unique_step = WorkflowStepSpec(
         name="cox-unique-events",
         method="cox_get_unique_event_times_imputed",
@@ -907,170 +889,94 @@ def _run_cox_with_imputation(
         input_model=CoxPerformIterationImputedInput,
         output_model=CoxPerformIterationImputedOutput,
     )
-
+    node_input = {
+        "time_col": config.time_col,
+        "outcome_col": config.outcome_col,
+        "expl_vars": config.expl_vars,
+        "global_metrics": global_metrics,
+        "imputation_strategy": strategy,
+        "preprocess_raw_data": config.preprocess_raw_data,
+        "cohort": config.cohort,
+        "event_definition": config.event_definition,
+    }
     n_covs = len(config.expl_vars)
     max_iterations = max(1, int(config.max_iterations))
     tolerance = float(config.tolerance)
 
-    unique_time_events: List[float] = []
-    aggregated_time_events = pd.DataFrame(columns=[config.time_col, "freq"])
+    # 1. Event times and analysis sizes. A node below the small-node rule
+    #    reports itself and takes no further part; the other nodes' answers
+    #    do not depend on it, so no second round is needed.
+    ids: List[int] = []
+    excluded_ids: List[int] = []
+    unique_frames: List[pd.DataFrame] = []
+    n_observations = 0
+    for org_id, output in zip(
+        org_ids, runner.run(unique_step, {**node_input, "minimum_events": 10}, list(org_ids))
+    ):
+        not_met = output.get("n_threshold_not_met")
+        if not_met is not None:
+            excluded_ids.append(int(not_met))
+            continue
+        ids.append(org_id)
+        n_observations += int(output.get("n_observations") or 0)
+        frame = pd.DataFrame.from_dict(output.get("times") or {})
+        if not frame.empty:
+            unique_frames.append(frame)
 
-    n_loops = 0
-    while True:
-        if n_loops >= MAX_N_THRESHOLD_RETRIES:
-            raise DataContractError("Sample size threshold could not be met after retries")
-        n_loops += 1
-
-        results = runner.run(
-            unique_step,
-            {
-                "time_col": config.time_col,
-                "outcome_col": config.outcome_col,
-                "minimum_events": 10,
-                "global_metrics": global_metrics,
-                "imputation_strategy": strategy,
-                "preprocess_raw_data": use_preprocess,
-                "cohort": config.cohort,
-                "event_definition": config.event_definition,
-            },
-            ids,
+    if not ids:
+        return _cox_without_model(
+            "no_eligible_organizations",
+            "No organizations met the minimum event threshold for Cox regression "
+            "(the current rule requires more than 10 analysable rows per node)",
+            included=ids,
+            excluded=excluded_ids,
         )
-
-        unique_frames: List[pd.DataFrame] = []
-        loop_excluded: List[int] = []
-        for output in results:
-            not_met = output.get("n_threshold_not_met")
-            if not_met is not None:
-                if not_met in ids:
-                    ids.remove(not_met)
-                excluded_ids.append(not_met)
-                loop_excluded.append(not_met)
-                continue
-
-            times = output.get("times")
-            if times:
-                unique_frames.append(pd.DataFrame.from_dict(times))
-
-        if loop_excluded and not ids:
-            return {
-                "included_organizations": [],
-                "excluded_organizations": excluded_ids,
-                "table": float("nan"),
-                "coefficients": [],
-                "warnings": ["No organizations met the minimum event threshold"],
-            }
-
-        if not loop_excluded:
-            if unique_frames:
-                aggregated_time_events = pd.concat(unique_frames)
-                aggregated_time_events = (
-                    aggregated_time_events.groupby(config.time_col, as_index=False).sum()
-                )
-                unique_time_events = aggregated_time_events[config.time_col].tolist()
-                break
-
-            # Some upstream preprocessing combinations can yield empty Cox event tables
-            # even when raw event-time columns are present. Retry once on raw columns.
-            if use_preprocess and not retried_without_preprocess:
-                retried_without_preprocess = True
-                use_preprocess = False
-                continue
-            break
-
-    if not unique_time_events:
-        if config.preprocess_raw_data:
-            placeholder = pd.DataFrame(
-                {
-                    "Coef": np.zeros(len(config.expl_vars), dtype=float),
-                    "Exp(coef)": np.ones(len(config.expl_vars), dtype=float),
-                    "SE": np.zeros(len(config.expl_vars), dtype=float),
-                    "Var": config.expl_vars,
-                    "Z": np.zeros(len(config.expl_vars), dtype=float),
-                    "p-value": np.ones(len(config.expl_vars), dtype=float),
-                }
-            ).set_index("Var")
-            return {
-                "included_organizations": ids,
-                "excluded_organizations": excluded_ids,
-                "model": placeholder.to_json(),
-                "table": float("nan"),
-                "coefficients": [
-                    {
-                        "variable": variable,
-                        **_cox_term_metadata(variable),
-                        "coef": 0.0,
-                        "hazard_ratio": 1.0,
-                        "standard_error": 0.0,
-                        "z_value": 0.0,
-                        "p_value": 1.0,
-                        "lower_ci": 1.0,
-                        "upper_ci": 1.0,
-                    }
-                    for variable in config.expl_vars
-                ],
-                "warnings": [
-                    "No event table rows were produced by Cox preprocessing; returned placeholder model"
-                ],
-            }
-        return {
-            "included_organizations": [],
-            "excluded_organizations": excluded_ids,
-            "table": float("nan"),
-            "coefficients": [],
-            "warnings": ["No organizations met the minimum event threshold"],
-        }
-
-    z_results = runner.run(
-        summed_z_step,
-        {
-            "outcome_col": config.outcome_col,
-            "expl_vars": config.expl_vars,
-            "global_metrics": global_metrics,
-            "imputation_strategy": strategy,
-            "preprocess_raw_data": use_preprocess,
-            "cohort": config.cohort,
-            "event_definition": config.event_definition,
-        },
-        ids,
+    if not unique_frames:
+        return _cox_without_model(
+            "no_events",
+            "No events in the Cox analysis population; no model can be fitted",
+            included=ids,
+            excluded=excluded_ids,
+            n_observations=n_observations,
+        )
+    aggregated_time_events = (
+        pd.concat(unique_frames).groupby(config.time_col, as_index=False).sum()
     )
+    unique_time_events = aggregated_time_events[config.time_col].tolist()
+    n_events = int(aggregated_time_events["freq"].sum())
 
+    # 2. Sum of covariates over events.
     z_sum = pd.Series(0.0, index=config.expl_vars)
-    for output in z_results:
-        z_sum += pd.Series(output["sum"], index=config.expl_vars, dtype=float).fillna(0.0)
+    for output in runner.run(summed_z_step, node_input, ids):
+        z_sum += pd.Series(output["sum"], index=config.expl_vars, dtype=float)
 
+    # 3. Newton-Raphson. Each round evaluates the derivatives at the current
+    #    beta; a step follows unless the previous step was already within
+    #    tolerance or the step budget is used up. The last evaluation is
+    #    therefore always at the beta that is returned, so SE,
+    #    log-likelihood and AIC describe that estimate (as in R coxph).
+    #    Terms that cannot be estimated stay at 0 and are reported as such
+    #    (decided once, from the information at beta = 0; see
+    #    find_non_estimable_terms).
     beta = np.zeros(n_covs, dtype=float)
-    secondary_derivative = -np.eye(n_covs, dtype=float)
-    summed_agg1 = np.zeros(len(unique_time_events), dtype=float)
-
-    for _ in range(max_iterations):
-        results = runner.run(
-            iter_step,
-            {
-                "time_col": config.time_col,
-                "expl_vars": config.expl_vars,
-                "beta": beta.tolist(),
-                "unique_time_events": unique_time_events,
-                "global_metrics": global_metrics,
-                "imputation_strategy": strategy,
-                "preprocess_raw_data": use_preprocess,
-                "cohort": config.cohort,
-                "event_definition": config.event_definition,
-            },
-            ids,
-        )
-
-        n_times = len(unique_time_events)
+    estimable = np.ones(n_covs, dtype=bool)
+    aliased: List[int] | None = None
+    converged = False
+    delta = math.inf
+    n_times = len(unique_time_events)
+    for iteration in range(max_iterations + 1):
         summed_agg1 = np.zeros(n_times, dtype=float)
         summed_agg2 = np.zeros((n_times, n_covs), dtype=float)
         summed_agg3 = np.zeros((n_times, n_covs, n_covs), dtype=float)
-
-        for output in results:
+        for output in runner.run(
+            iter_step,
+            {**node_input, "beta": beta.tolist(), "unique_time_events": unique_time_events},
+            ids,
+        ):
             summed_agg1 += np.asarray(output["agg1"], dtype=float)
-
-            agg2_df = pd.DataFrame.from_dict(output["agg2"])
-            agg2_df = agg2_df.reindex(columns=config.expl_vars)
-            summed_agg2 += agg2_df.to_numpy(dtype=float)
-
+            summed_agg2 += (
+                pd.DataFrame.from_dict(output["agg2"]).reindex(columns=config.expl_vars).to_numpy(dtype=float)
+            )
             summed_agg3 += np.asarray(output["agg3"], dtype=float)
 
         primary_derivative, secondary_derivative = compute_derivatives(
@@ -1081,78 +987,96 @@ def _run_cox_with_imputation(
             z_sum=z_sum,
         )
 
-        beta_old = beta.copy()
-        try:
-            beta = beta_old - solve(secondary_derivative, primary_derivative)
-        except np.linalg.LinAlgError:
-            beta = beta_old - _safe_inverse(secondary_derivative).dot(primary_derivative)
+        if aliased is None:
+            aliased = find_non_estimable_terms(-secondary_derivative)
+            estimable[aliased] = False
+            if not estimable.any():
+                return _cox_without_model(
+                    "no_estimable_terms",
+                    "None of the requested covariates can be estimated (no variation within the risk sets)",
+                    included=ids,
+                    excluded=excluded_ids,
+                    n_observations=n_observations,
+                    n_events=n_events,
+                )
 
-        delta = float(np.max(np.abs(beta - beta_old)))
-        if math.isnan(delta):
-            warn("Optimization update produced NaN delta; stopping iterations")
-            break
         if delta <= tolerance:
+            converged = True
             info("Betas have settled; optimization converged")
             break
+        if iteration == max_iterations:
+            break
 
-    fisher = _safe_inverse(-secondary_derivative)
-    s_errors = np.sqrt(np.clip(np.diag(fisher), a_min=0.0, a_max=None))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        zvalues = np.divide(
-            beta,
-            s_errors,
-            out=np.zeros_like(beta, dtype=float),
-            where=s_errors > 0,
+        step = np.linalg.solve(
+            secondary_derivative[np.ix_(estimable, estimable)],
+            primary_derivative[estimable],
         )
-    pvalues = 2.0 * norm.sf(np.abs(zvalues))
+        delta = float(np.max(np.abs(step)))
+        if not math.isfinite(delta):
+            return _cox_without_model(
+                "numerical_failure",
+                "The Newton-Raphson step is not finite; no estimates are reported",
+                included=ids,
+                excluded=excluded_ids,
+                n_observations=n_observations,
+                n_events=n_events,
+            )
+        beta[estimable] = beta[estimable] - step
 
+    # 4. Inference at the returned beta, for the estimable terms only;
+    #    non-estimable terms get no SE, z or p (R reports NA). Full
+    #    precision throughout; rounding is a presentation choice. 95% Wald
+    #    limits use the exact normal quantile, as R does.
+    information = -secondary_derivative[np.ix_(estimable, estimable)]
+    s_errors = np.full(n_covs, np.nan)
+    s_errors[estimable] = np.sqrt(np.diag(np.linalg.inv(information)))
+    coef = np.where(estimable, beta, np.nan)
+    zvalues = coef / s_errors
+    pvalues = 2.0 * norm.sf(np.abs(zvalues))
+    z_975 = float(norm.ppf(0.975))
     table = pd.DataFrame(
         {
-            "Coef": np.around(beta, 5),
-            "Exp(coef)": np.around(np.exp(beta), 5),
-            "SE": np.around(s_errors, 5),
+            "Coef": coef,
+            "Exp(coef)": np.exp(coef),
+            "SE": s_errors,
             "Var": config.expl_vars,
             "Z": zvalues,
             "p-value": pvalues,
+            "lower_CI": np.exp(coef - z_975 * s_errors),
+            "upper_CI": np.exp(coef + z_975 * s_errors),
         }
     ).set_index("Var")
-    table["lower_CI"] = np.around(np.exp(table["Coef"] - 1.96 * table["SE"]), 5)
-    table["upper_CI"] = np.around(np.exp(table["Coef"] + 1.96 * table["SE"]), 5)
 
-    information = -secondary_derivative
-    wald_statistic = float(beta @ information @ beta)
-    overall_p_value = float(chi2.sf(wald_statistic, len(beta)))
+    n_estimable = int(estimable.sum())
+    beta_estimable = beta[estimable]
+    wald_statistic = float(beta_estimable @ information @ beta_estimable)
+    overall_p_value = float(chi2.sf(wald_statistic, n_estimable))
+    log_likelihood = _compute_log_likelihood(
+        z_sum=z_sum,
+        beta=beta,
+        summed_agg1=summed_agg1,
+        aggregated_time_events=aggregated_time_events,
+    )
+    aic = float(-2.0 * log_likelihood + 2.0 * n_estimable)
 
-    try:
-        log_likelihood = _compute_log_likelihood(
-            z_sum=z_sum,
-            beta=beta,
-            summed_agg1=summed_agg1,
-            aggregated_time_events=aggregated_time_events,
+    warnings_: List[str] = [
+        f"Covariate '{config.expl_vars[k]}' is not estimable (no variation, or a linear "
+        "combination of other covariates, e.g. an empty reference category); it is "
+        "excluded from the model."
+        for k in aliased
+    ]
+    if not converged:
+        warnings_.append(
+            f"Cox model did not converge within {max_iterations} iterations; estimates are not final."
         )
-        if math.isnan(log_likelihood) or math.isinf(log_likelihood):
-            raise ValueError(f"Invalid log-likelihood: {log_likelihood}")
-        aic = float(-2.0 * log_likelihood + 2.0 * len(beta))
-    except (ValueError, FloatingPointError):
-        aic = float("nan")
-
-    warnings_: List[str] = []
-    for covariate, row in table.iterrows():
-        coef = float(row["Coef"])
-        se = float(row["SE"])
-        if (
-            abs(coef) > LARGE_VALUE_WARNING_THRESHOLD
-            or np.isinf(coef)
-            or np.isnan(coef)
-            or abs(se) > LARGE_VALUE_WARNING_THRESHOLD
-            or np.isinf(se)
-            or np.isnan(se)
-        ):
+    for covariate, row in table[estimable].iterrows():
+        if abs(float(row["Coef"])) > LARGE_VALUE_WARNING_THRESHOLD or float(row["SE"]) > LARGE_VALUE_WARNING_THRESHOLD:
             warnings_.append(
                 f"Covariate '{covariate}' may perfectly predict the event; results may be unreliable."
             )
 
     return {
+        "status": "converged" if converged else "not_converged",
         "included_organizations": ids,
         "excluded_organizations": excluded_ids,
         "model": table.to_json(),
@@ -1160,20 +1084,29 @@ def _run_cox_with_imputation(
             {
                 "variable": variable,
                 **_cox_term_metadata(variable),
-                "coef": float(row["Coef"]),
-                "hazard_ratio": float(row["Exp(coef)"]),
-                "standard_error": float(row["SE"]),
-                "z_value": float(row["Z"]),
-                "p_value": float(row["p-value"]),
-                "lower_ci": float(row["lower_CI"]),
-                "upper_ci": float(row["upper_CI"]),
+                "estimable": bool(is_estimable),
+                **{
+                    key: float(row[column]) if is_estimable else None
+                    for key, column in (
+                        ("coef", "Coef"),
+                        ("hazard_ratio", "Exp(coef)"),
+                        ("standard_error", "SE"),
+                        ("z_value", "Z"),
+                        ("p_value", "p-value"),
+                        ("lower_ci", "lower_CI"),
+                        ("upper_ci", "upper_CI"),
+                    )
+                },
             }
-            for variable, row in table.iterrows()
+            for (variable, row), is_estimable in zip(table.iterrows(), estimable)
         ],
         "overall_p_value": overall_p_value,
         "aic": aic,
-        "degrees_of_freedom": int(len(beta)),
-        "converged": bool("delta" in locals() and delta <= tolerance),
+        "degrees_of_freedom": n_estimable,
+        "n_observations": n_observations,
+        "n_events": n_events,
+        "log_likelihood": log_likelihood,
+        "converged": converged,
         "warnings": warnings_,
     }
 
@@ -1268,11 +1201,15 @@ def _run_km_with_imputation(
         }
         for _, row in km_df.iterrows()
     ]
+    # The KM estimate at 60 months exists only if follow-up reaches 60 months
+    # (the time grid holds every event and censoring time). Otherwise it is
+    # undefined (None), not 0 and not the value at the end of follow-up.
     five_year_points = [point for point in series if point["time_months"] <= 60.0]
+    follow_up_reaches_horizon = bool(series) and series[-1]["time_months"] >= 60.0
     five_year_cumulative_incidence = (
         float(five_year_points[-1]["cumulative_incidence"])
-        if five_year_points
-        else 0.0
+        if five_year_points and follow_up_reaches_horizon
+        else None
     )
 
     return {
@@ -1366,7 +1303,7 @@ def _run_prevalence_with_imputation(
 def _approximate_tertile_cutoffs(bin_edges: np.ndarray, counts: np.ndarray) -> list[float]:
     total = int(counts.sum())
     if total <= 0:
-        return [0.0, 0.0]
+        raise ValueError("Risk-score tertiles are undefined without any risk scores")
 
     thresholds = [total / 3.0, (2.0 * total) / 3.0]
     cutoffs: list[float] = []
@@ -1385,14 +1322,19 @@ def _km_cumulative_incidence_at_horizon(
     censor_time_counts: dict[float, int],
     count: int,
     horizon: int,
-) -> tuple[int, float]:
-    if count <= 0:
-        return 0, 0.0
+) -> tuple[int, float | None]:
+    """Events and KM cumulative incidence up to ``horizon`` months.
+
+    Undefined (None) for an empty group and when follow-up ends before the
+    horizon: the KM curve does not extend beyond the last observed time.
+    """
+    all_times = sorted({*event_time_counts.keys(), *censor_time_counts.keys()})
+    if count <= 0 or not all_times or float(all_times[-1]) < float(horizon):
+        return int(sum(v for t, v in event_time_counts.items() if float(t) <= float(horizon))), None
 
     survival = 1.0
     at_risk = float(count)
     cumulative_events = 0
-    all_times = sorted({*event_time_counts.keys(), *censor_time_counts.keys()})
     for time_point in all_times:
         if float(time_point) > float(horizon):
             break
@@ -1418,7 +1360,7 @@ def _run_risk_stratification_with_imputation(
     strategy: ImputationStrategyEnum,
 ) -> Dict[str, Any]:
     if not beta:
-        return {"cutoffs": [], "groups": []}
+        return {"status": "no_cox_model", "cutoffs": [], "groups": []}
 
     runner = TaskRunner(client)
     range_step = WorkflowStepSpec(
@@ -1602,12 +1544,12 @@ def _run_definition_sensitivity(
         )
         latest_complete = prevalence_result.get("latest_complete_year_prevalence")
         series = prevalence_result.get("series", [])
-        mean_prevalence = float(np.mean([row["prevalence"] for row in series])) if series else 0.0
+        mean_prevalence = float(np.mean([row["prevalence"] for row in series])) if series else None
         summary_rows.append(
             {
                 "definition_id": definition_id,
                 "label": definition["label"],
-                "five_year_cumulative_incidence": km_result.get("five_year_cumulative_incidence", 0.0),
+                "five_year_cumulative_incidence": km_result["five_year_cumulative_incidence"],
                 "latest_complete_year_prevalence": float(latest_complete) if latest_complete is not None else None,
                 "mean_annual_prevalence": mean_prevalence,
             }
@@ -1680,7 +1622,9 @@ def _run_survival_bundle_with_imputation(
         client,
         cox.get("included_organizations", org_ids),
         config=config,
-        beta=[row["coef"] for row in cox.get("coefficients", [])],
+        # Non-estimable terms are not in the model: they contribute 0 to the
+        # linear predictor (as R predict.coxph does with NA coefficients).
+        beta=[row["coef"] if row["estimable"] else 0.0 for row in cox.get("coefficients", [])],
         global_metrics=global_metrics,
         strategy=strategy,
     )
@@ -1727,12 +1671,6 @@ def central_handler(
     strategy = _coerce_strategy(data.imputation_strategy)
     runner = TaskRunner(client)
 
-    validate_step = WorkflowStepSpec(
-        name="validate",
-        method="validate_partial",
-        input_model=ValidatePartialInput,
-        output_model=ValidatePartialOutput,
-    )
     impute_step = WorkflowStepSpec(
         name="imputation-compute",
         method="imputation_compute_partial",
@@ -1746,26 +1684,36 @@ def central_handler(
         output_model=ImputeAndTrainSklearnLinearOutput,
     )
 
-    results: Dict[str, Any] = {"organizations": org_ids, "validation": []}
-    if data.run_validation:
-        results["validation"] = runner.run(
-            validate_step,
-            {"model_name": data.model_name},
+    results: Dict[str, Any] = {"organizations": org_ids}
+
+    require_imputable_columns(data.columns)
+    if strategy == ImputationStrategyEnum.MICE_IMPUTER:
+        # Iterative federated MICE: 1 + imputation_max_iter * len(columns) rounds.
+        global_metrics = fit_mice_model(
+            lambda global_state: runner.run(
+                impute_step,
+                {
+                    "columns": data.columns,
+                    "imputation_strategy": strategy,
+                    "global_state": global_state,
+                },
+                org_ids,
+            ),
+            columns=data.columns,
+            max_iter=data.imputation_max_iter,
+        )
+    else:
+        node_metrics = runner.run(
+            impute_step,
+            {
+                "columns": data.columns,
+                "imputation_strategy": strategy,
+            },
             org_ids,
         )
-
-    node_metrics = runner.run(
-        impute_step,
-        {
-            "columns": data.columns,
-            "imputation_strategy": strategy,
-        },
-        org_ids,
-    )
-
-    imputer_cls = STRATEGY_REGISTRY[strategy]
-    imputer = imputer_cls()
-    global_metrics = imputer.aggregate(node_metrics=node_metrics, columns=data.columns)
+        imputer_cls = STRATEGY_REGISTRY[strategy]
+        imputer = imputer_cls()
+        global_metrics = imputer.aggregate(node_metrics=node_metrics, columns=data.columns)
     results["imputation_metrics"] = global_metrics
 
     if data.final_model == FinalModelEnum.SKLEARN_LINEAR:
@@ -1814,7 +1762,6 @@ def central_handler(
             global_metrics=global_metrics,
             strategy=strategy,
         )
-        results["final_result"]["validation"] = results["validation"]
         results["final_result"]["imputation"] = global_metrics
     else:
         raise DataContractError(f"Unsupported final model: {data.final_model}")
@@ -1830,12 +1777,6 @@ METHOD_REGISTRY = MethodRegistry(
             input_model=MetaCentralInput,
             output_model=MetaCentralOutput,
             handler=central_handler,
-        ),
-        MethodSpec(
-            name="validate_partial",
-            input_model=ValidatePartialInput,
-            output_model=ValidatePartialOutput,
-            handler=validate_partial_handler,
         ),
         MethodSpec(
             name="imputation_compute_partial",

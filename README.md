@@ -1,6 +1,27 @@
 # strata-fit-v6-meta-algo-py
 
-Standalone STRATA-FIT v6 meta-algorithm container for federated validation, imputation, and final-model orchestration.
+Standalone STRATA-FIT v6 meta-algorithm container for federated imputation and final-model orchestration.
+
+Data validation is not part of this algorithm. Each node's dataset is validated
+against the STRATA-FIT data schema by the STRATA-FIT data validator
+(`strata-fit-data-schema`: `datavalgen` locally, task method `validate_data`
+federated) before an analysis is run. The meta-algorithm only checks the inputs
+its own calculations need and fails with a clear error otherwise.
+
+Intended workflow:
+
+1. The data steward validates the node dataset locally with `datavalgen`
+   (STRATA-FIT plugin from `strata-fit-data-schema`).
+2. The researcher runs the federated validator task (`validate_data`) on the
+   same collaboration, organisations and database label, and proceeds only if
+   every node passed.
+3. The researcher runs this meta-algorithm on the same, unchanged files.
+
+The inputs `run_validation` and `model_name` and the output `validation` were
+removed. `run_validation=True` fails with a clear error, because the federated
+runtime silently drops unknown task arguments. Callers such as the dashboard
+must stop sending `run_validation`, run `validate_data` as a separate task and
+show its result there (not implemented here).
 
 ## Runtime
 
@@ -26,7 +47,6 @@ input_ = {
     "method": "main",
     "kwargs": {
         "columns": ["DAS28", "CRP", "HAQ"],
-        "run_validation": True,
         "imputation_strategy": "mean",
         "final_model": "sklearn_linear",
         "final_model_config": {
@@ -60,7 +80,6 @@ km_config = {
 
 Pure-Python local execution is available through `run_local_meta_algorithm(...)`. The in-process client preserves the same task fan-out contract used in federated execution, including the partial method names:
 
-- `validate_partial`
 - `imputation_compute_partial`
 - `impute_and_train_sklearn_linear`
 - `cox_get_unique_event_times_imputed`
@@ -79,6 +98,71 @@ Focused verification:
   tests/test_meta_mock_client.py \
   tests/test_mock_pipeline.py -q
 ```
+
+## MICE imputation
+
+`imputation_strategy="mice"` runs federated, deterministic MICE (pooled OLS per
+feature). It follows sklearn's `IterativeImputer(imputation_order="ascending")`:
+
+- **Round 0:** each node sends per-column sums and counts. The central step computes the
+  global means (initial fill) and the visiting order (fewest missing values first).
+- **Then, for each of `imputation_max_iter` iterations (default 5), for each column:** each
+  node rebuilds its working matrix by replaying every regression fitted so far, then sends
+  X'X and X'y for that column. The central step solves one pooled OLS regression and
+  appends it to `estimate_sequence`. As in sklearn's `LinearRegression`, the slopes are
+  solved on the centred system, and singular values below 1e-6 × the largest are treated as
+  zero (minimum-norm solution, e.g. a predictor that is constant on the fitted rows gets
+  coefficient 0). See `MiceImputer.solve_pooled_ols`.
+- **Imputation:** downstream steps replay the full `estimate_sequence` once.
+
+This is `1 + imputation_max_iter × len(columns)` partial rounds. Only sufficient statistics
+and coefficients leave a node. The implementation is copied from
+`strata-fit-v6-imputation-py` (`MiceImputer`, see `IMPUTATION_CHANGES.md`).
+
+```python
+"imputation_strategy": "mice",
+"imputation_max_iter": 5,
+```
+
+### Federated vs. local MICE comparison script
+
+Ported from `strata-fit-v6-imputation-py` (Josef Baliko). Sites can use it to test the
+federated imputation on their own data. Nothing leaves the machine.
+
+The script hides 20% of your observed values, imputes them, and compares the errors with
+the true values. It does this for local sklearn MICE (pooled) and for the federated MICE,
+with your data split into simulated sites inside one process. If
+`strata-fit-v6-imputation-py` is installed, its federated MICE is reported as well.
+
+```bash
+python tests/compare_fed_vs_local_mice.py \
+  --csv path/to/your_data.csv \
+  --cols DAS28 CRP ESR SJC28 TJC28 \
+  --aux Age_diagnosis Sex \
+  --n-sites 3 --max-iter 5 --group-col pat_ID --reps 5 [--diagnose]
+```
+
+- `--cols`: numeric columns to impute and score.
+- `--aux`: predictor-only columns. Every method uses them, but they are never masked or scored.
+- `--n-sites`: number of simulated sites (at least 3).
+- `--max-iter`: number of iterations, for both the federated and the local method.
+- `--reps`: number of runs. The report shows the mean.
+- `--group-col`: keeps all rows of one patient in the same simulated site (or use a centre column).
+- `--diagnose`: adds a column profile, collinearity, coefficients and an iteration sweep.
+- `--out-dir`: where the summary CSVs and `report.txt` go (default `fed_vs_local_out/`).
+  These are aggregate statistics only.
+
+Interpreting the output (all nRMSE values are the error on the hidden cells divided by
+the column's SD; lower is better):
+
+| Line | How to read it |
+|---|---|
+| mean baseline | Reference point, about 1.0. Any real imputer should score clearly below it. |
+| local sklearn (BR / OLS) | Best case: sklearn MICE on the pooled data. |
+| federated meta-algo | This repo. It should match local OLS (100 % recovered). |
+| federated standalone | `strata-fit-v6-imputation-py`. Shows n/a if that repo is not installed. |
+| distance to local MICE | 0 means the imputed values are identical to local OLS MICE. |
+| split invariance | Must be about 0. Otherwise the result depends on how the data is split, and the federation is wrong. |
 
 ## Validation Harness
 
@@ -112,9 +196,6 @@ the non-Docker lanes as well, so `stress_matrix.py` and the report step do not
 depend on the host `python3` package set.
 The bootstrap helpers auto-select a runnable Python `>=3.10` when the shell's
 default `python3` is older than the project requires.
-The bootstrap smoke check follows the meta-algorithm import path (`central` /
-`methods`) rather than the validator package root, because the pinned validator
-artifact still exposes legacy Vantage6 helper imports at package-import time.
 
 Manual validation quick start:
 
@@ -139,7 +220,7 @@ Before the quick start:
 - if that repo is not checked out at `../v6-infrastructure-sh`, set `INFRA_DIR` explicitly
 - ensure Docker is running
 - ensure `PYTHON_BIN` points to a usable interpreter when you are not using the CI scripts; if it lacks the smoke dependencies, the wrapper bootstraps a disposable `/tmp` env
-- for closest parity, use the tested harness commit `3133deb74a30fe34617d69d94628bbff38c71869`, `VERSION_VANTAGE6=4.14.0`, and infra image tag `4.14.0-rc8`
+- runtime: official Vantage6 4.16.0 images (`ghcr.io/vantage6/infrastructure/{server,node}`, digest-pinned in `tests/infra/config.env`) with the harness `runtime/v6-4.16.0` branch; the harness CLI runs in its own Python 3.13 venv (`V6_INFRA_PYTHON`), the algorithm and test driver stay on Python 3.11. The former 4.14.0 / `4.14.0-rc8` MDW images are historical and must not be used
 
 Example setup when the harness lives elsewhere:
 
