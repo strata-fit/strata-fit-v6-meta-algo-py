@@ -23,19 +23,15 @@ from v6_federated_core import (
 )
 
 from .contracts import (
-    CoxComputeSummedZImputedInput,
-    CoxComputeSummedZImputedOutput,
     CoxFinalConfig,
-    CoxGetUniqueEventTimesImputedInput,
-    CoxGetUniqueEventTimesImputedOutput,
-    CoxPerformIterationImputedInput,
-    CoxPerformIterationImputedOutput,
     CoxRiskGroupSummaryImputedInput,
     CoxRiskGroupSummaryImputedOutput,
     CoxRiskScoreHistogramImputedInput,
     CoxRiskScoreHistogramImputedOutput,
     CoxRiskScoreRangeImputedInput,
     CoxRiskScoreRangeImputedOutput,
+    CoxStratumDerivativesImputedInput,
+    CoxStratumDerivativesImputedOutput,
     D2TCharacteristicsInput,
     D2TCharacteristicsOutput,
     FinalModelEnum,
@@ -56,14 +52,9 @@ from .contracts import (
     SurvivalBundleFinalConfig,
 )
 from .cox import (
-    ComputeSummedZInput as CoxComputeSummedZInput,
-    GetUniqueEventTimesInput as CoxGetUniqueEventTimesInput,
-    PerformIterationInput as CoxPerformIterationInput,
-    compute_derivatives,
+    StratumDerivativesInput as CoxStratumDerivativesInput,
     find_non_estimable_terms,
-    compute_summed_z_handler as cox_compute_summed_z_handler,
-    get_unique_event_times_handler as cox_get_unique_event_times_handler,
-    perform_iteration_handler as cox_perform_iteration_handler,
+    stratum_derivatives_handler as cox_stratum_derivatives_handler,
 )
 
 
@@ -319,50 +310,12 @@ def impute_and_train_sklearn_linear_handler(
     )
 
 
-def cox_get_unique_event_times_imputed_handler(
-    data: CoxGetUniqueEventTimesImputedInput,
+def cox_stratum_derivatives_imputed_handler(
+    data: CoxStratumDerivativesImputedInput,
     context: Optional[MethodContext] = None,
 ) -> Dict[str, Any]:
     if context is None:
-        raise RuntimeError("Method context is required for cox_get_unique_event_times_imputed")
-
-    df = _get_dataframe(context)
-    client = context.meta.get("client")
-    strategy = _coerce_strategy(data.imputation_strategy)
-    imputed = _filter_and_impute_for_survival(
-        df,
-        global_metrics=data.global_metrics,
-        strategy=strategy,
-        cohort=data.cohort,
-    )
-    if data.preprocess_raw_data:
-        imputed = strata_fit_data_to_cox_input(
-            imputed,
-            time_col=data.time_col,
-            outcome_col=data.outcome_col,
-            expl_vars=data.expl_vars,
-            event_definition=data.event_definition,
-        )
-
-    cox_context = MethodContext(
-        method="get_unique_event_times",
-        meta={"df": imputed, "client": client},
-    )
-    cox_input = CoxGetUniqueEventTimesInput(
-        time_col=data.time_col,
-        outcome_col=data.outcome_col,
-        expl_vars=data.expl_vars,
-        minimum_events=data.minimum_events,
-    )
-    return cox_get_unique_event_times_handler(cox_input, context=cox_context)
-
-
-def cox_compute_summed_z_imputed_handler(
-    data: CoxComputeSummedZImputedInput,
-    context: Optional[MethodContext] = None,
-) -> Dict[str, Any]:
-    if context is None:
-        raise RuntimeError("Method context is required for cox_compute_summed_z_imputed")
+        raise RuntimeError("Method context is required for cox_stratum_derivatives_imputed")
 
     df = _get_dataframe(context)
     strategy = _coerce_strategy(data.imputation_strategy)
@@ -382,53 +335,17 @@ def cox_compute_summed_z_imputed_handler(
         )
 
     cox_context = MethodContext(
-        method="compute_summed_z",
-        meta={"df": imputed},
+        method="stratum_derivatives",
+        meta={"df": imputed, "client": context.meta.get("client")},
     )
-    cox_input = CoxComputeSummedZInput(
-        time_col=data.time_col,
-        outcome_col=data.outcome_col,
-        expl_vars=data.expl_vars,
-    )
-    return cox_compute_summed_z_handler(cox_input, context=cox_context)
-
-
-def cox_perform_iteration_imputed_handler(
-    data: CoxPerformIterationImputedInput,
-    context: Optional[MethodContext] = None,
-) -> Dict[str, Any]:
-    if context is None:
-        raise RuntimeError("Method context is required for cox_perform_iteration_imputed")
-
-    df = _get_dataframe(context)
-    strategy = _coerce_strategy(data.imputation_strategy)
-    imputed = _filter_and_impute_for_survival(
-        df,
-        global_metrics=data.global_metrics,
-        strategy=strategy,
-        cohort=data.cohort,
-    )
-    if data.preprocess_raw_data:
-        imputed = strata_fit_data_to_cox_input(
-            imputed,
-            time_col=data.time_col,
-            outcome_col=data.outcome_col,
-            expl_vars=data.expl_vars,
-            event_definition=data.event_definition,
-        )
-
-    cox_context = MethodContext(
-        method="perform_iteration",
-        meta={"df": imputed},
-    )
-    cox_input = CoxPerformIterationInput(
+    cox_input = CoxStratumDerivativesInput(
         time_col=data.time_col,
         outcome_col=data.outcome_col,
         expl_vars=data.expl_vars,
         beta=data.beta,
-        unique_time_events=data.unique_time_events,
+        minimum_events=data.minimum_events,
     )
-    return cox_perform_iteration_handler(cox_input, context=cox_context)
+    return cox_stratum_derivatives_handler(cox_input, context=cox_context)
 
 
 def km_get_unique_event_times_imputed_handler(
@@ -809,24 +726,6 @@ def _aggregate_sklearn_linear_models(partials: List[Dict[str, Any]]) -> Dict[str
     return aggregated
 
 
-def _compute_log_likelihood(
-    z_sum: pd.Series,
-    beta: np.ndarray,
-    summed_agg1: np.ndarray,
-    aggregated_time_events: pd.DataFrame,
-) -> float:
-    linear_part = float(np.dot(z_sum.to_numpy(dtype=float), beta))
-    risk_set_part = 0.0
-    for i, row in aggregated_time_events.iterrows():
-        if i >= len(summed_agg1):
-            break
-        denom = float(summed_agg1[i])
-        if denom <= 0.0:
-            continue
-        risk_set_part += float(row["freq"]) * math.log(denom)
-    return linear_part - risk_set_part
-
-
 def _cox_without_model(
     status: str,
     message: str,
@@ -862,32 +761,26 @@ def _run_cox_with_imputation(
     global_metrics: Dict[str, Any],
     strategy: ImputationStrategyEnum,
 ) -> Dict[str, Any]:
-    """Federated Cox proportional-hazards model (Breslow ties, one shared
-    baseline hazard over all included nodes), fitted by Newton-Raphson on
-    the pooled partial likelihood.
+    """Federated centre-stratified Cox proportional-hazards model.
+
+    Breslow ties; each included node is one stratum with its own baseline
+    hazard (stratum = node, assumed to be one centre); the coefficients are
+    common to all strata. Fitted by Newton-Raphson on the sum of the
+    per-stratum partial log-likelihoods: every round, each node returns its
+    stratum's log-likelihood, score and information at the current beta and
+    the central step adds them (cox.stratum_derivatives,
+    docs/cox-stratified.md).
 
     Status values: "converged" and "not_converged" carry estimates;
     "no_eligible_organizations", "no_events", "no_estimable_terms" and
     "numerical_failure" carry none.
     """
     runner = TaskRunner(client)
-    unique_step = WorkflowStepSpec(
-        name="cox-unique-events",
-        method="cox_get_unique_event_times_imputed",
-        input_model=CoxGetUniqueEventTimesImputedInput,
-        output_model=CoxGetUniqueEventTimesImputedOutput,
-    )
-    summed_z_step = WorkflowStepSpec(
-        name="cox-summed-z",
-        method="cox_compute_summed_z_imputed",
-        input_model=CoxComputeSummedZImputedInput,
-        output_model=CoxComputeSummedZImputedOutput,
-    )
-    iter_step = WorkflowStepSpec(
-        name="cox-iteration",
-        method="cox_perform_iteration_imputed",
-        input_model=CoxPerformIterationImputedInput,
-        output_model=CoxPerformIterationImputedOutput,
+    derivatives_step = WorkflowStepSpec(
+        name="cox-stratum-derivatives",
+        method="cox_stratum_derivatives_imputed",
+        input_model=CoxStratumDerivativesImputedInput,
+        output_model=CoxStratumDerivativesImputedOutput,
     )
     node_input = {
         "time_col": config.time_col,
@@ -895,6 +788,7 @@ def _run_cox_with_imputation(
         "expl_vars": config.expl_vars,
         "global_metrics": global_metrics,
         "imputation_strategy": strategy,
+        "minimum_events": 10,
         "preprocess_raw_data": config.preprocess_raw_data,
         "cohort": config.cohort,
         "event_definition": config.event_definition,
@@ -903,25 +797,30 @@ def _run_cox_with_imputation(
     max_iterations = max(1, int(config.max_iterations))
     tolerance = float(config.tolerance)
 
-    # 1. Event times and analysis sizes. A node below the small-node rule
-    #    reports itself and takes no further part; the other nodes' answers
-    #    do not depend on it, so no second round is needed.
+    def summed(outputs: List[Dict[str, Any]]) -> tuple[float, np.ndarray, np.ndarray]:
+        """Sum of the stratum log-likelihoods, scores and information matrices."""
+        return (
+            sum(float(output["log_likelihood"]) for output in outputs),
+            np.sum([np.asarray(output["score"], dtype=float) for output in outputs], axis=0),
+            np.sum([np.asarray(output["information"], dtype=float) for output in outputs], axis=0),
+        )
+
+    # 1. First evaluation, at beta = 0, on all requested nodes. A node below
+    #    the small-node rule reports itself and takes no further part; the
+    #    other nodes' strata do not depend on it.
+    beta = np.zeros(n_covs, dtype=float)
     ids: List[int] = []
     excluded_ids: List[int] = []
-    unique_frames: List[pd.DataFrame] = []
-    n_observations = 0
+    included_outputs: List[Dict[str, Any]] = []
     for org_id, output in zip(
-        org_ids, runner.run(unique_step, {**node_input, "minimum_events": 10}, list(org_ids))
+        org_ids, runner.run(derivatives_step, {**node_input, "beta": beta.tolist()}, list(org_ids))
     ):
         not_met = output.get("n_threshold_not_met")
         if not_met is not None:
             excluded_ids.append(int(not_met))
             continue
         ids.append(org_id)
-        n_observations += int(output.get("n_observations") or 0)
-        frame = pd.DataFrame.from_dict(output.get("times") or {})
-        if not frame.empty:
-            unique_frames.append(frame)
+        included_outputs.append(output)
 
     if not ids:
         return _cox_without_model(
@@ -931,7 +830,9 @@ def _run_cox_with_imputation(
             included=ids,
             excluded=excluded_ids,
         )
-    if not unique_frames:
+    n_observations = sum(int(output["n_observations"]) for output in included_outputs)
+    n_events = sum(int(output["n_events"]) for output in included_outputs)
+    if n_events == 0:
         return _cox_without_model(
             "no_events",
             "No events in the Cox analysis population; no model can be fitted",
@@ -939,67 +840,36 @@ def _run_cox_with_imputation(
             excluded=excluded_ids,
             n_observations=n_observations,
         )
-    aggregated_time_events = (
-        pd.concat(unique_frames).groupby(config.time_col, as_index=False).sum()
-    )
-    unique_time_events = aggregated_time_events[config.time_col].tolist()
-    n_events = int(aggregated_time_events["freq"].sum())
+    log_likelihood, score, information_all = summed(included_outputs)
 
-    # 2. Sum of covariates over events.
-    z_sum = pd.Series(0.0, index=config.expl_vars)
-    for output in runner.run(summed_z_step, node_input, ids):
-        z_sum += pd.Series(output["sum"], index=config.expl_vars, dtype=float)
-
-    # 3. Newton-Raphson. Each round evaluates the derivatives at the current
-    #    beta; a step follows unless the previous step was already within
-    #    tolerance or the step budget is used up. The last evaluation is
-    #    therefore always at the beta that is returned, so SE,
-    #    log-likelihood and AIC describe that estimate (as in R coxph).
-    #    Terms that cannot be estimated stay at 0 and are reported as such
-    #    (decided once, from the information at beta = 0; see
+    # 2. Terms that cannot be estimated stay at 0 and are reported as such
+    #    (decided once, from the summed information at beta = 0; see
     #    find_non_estimable_terms).
-    beta = np.zeros(n_covs, dtype=float)
+    aliased = find_non_estimable_terms(information_all)
     estimable = np.ones(n_covs, dtype=bool)
-    aliased: List[int] | None = None
-    converged = False
-    delta = math.inf
-    n_times = len(unique_time_events)
-    for iteration in range(max_iterations + 1):
-        summed_agg1 = np.zeros(n_times, dtype=float)
-        summed_agg2 = np.zeros((n_times, n_covs), dtype=float)
-        summed_agg3 = np.zeros((n_times, n_covs, n_covs), dtype=float)
-        for output in runner.run(
-            iter_step,
-            {**node_input, "beta": beta.tolist(), "unique_time_events": unique_time_events},
-            ids,
-        ):
-            summed_agg1 += np.asarray(output["agg1"], dtype=float)
-            summed_agg2 += (
-                pd.DataFrame.from_dict(output["agg2"]).reindex(columns=config.expl_vars).to_numpy(dtype=float)
-            )
-            summed_agg3 += np.asarray(output["agg3"], dtype=float)
-
-        primary_derivative, secondary_derivative = compute_derivatives(
-            summed_agg1=summed_agg1,
-            summed_agg2=summed_agg2,
-            summed_agg3=summed_agg3,
-            aggregated_time_events=aggregated_time_events,
-            z_sum=z_sum,
+    estimable[aliased] = False
+    if not estimable.any():
+        return _cox_without_model(
+            "no_estimable_terms",
+            "None of the requested covariates can be estimated (no variation within the risk sets)",
+            included=ids,
+            excluded=excluded_ids,
+            n_observations=n_observations,
+            n_events=n_events,
         )
 
-        if aliased is None:
-            aliased = find_non_estimable_terms(-secondary_derivative)
-            estimable[aliased] = False
-            if not estimable.any():
-                return _cox_without_model(
-                    "no_estimable_terms",
-                    "None of the requested covariates can be estimated (no variation within the risk sets)",
-                    included=ids,
-                    excluded=excluded_ids,
-                    n_observations=n_observations,
-                    n_events=n_events,
-                )
-
+    # 3. Newton-Raphson. A step follows each evaluation unless the previous
+    #    step was already within tolerance or the step budget is used up.
+    #    The last evaluation is therefore always at the beta that is
+    #    returned, so SE, log-likelihood and AIC describe that estimate (as
+    #    in R coxph).
+    converged = False
+    delta = math.inf
+    for iteration in range(max_iterations + 1):
+        if iteration > 0:
+            log_likelihood, score, information_all = summed(
+                runner.run(derivatives_step, {**node_input, "beta": beta.tolist()}, ids)
+            )
         if delta <= tolerance:
             converged = True
             info("Betas have settled; optimization converged")
@@ -1007,10 +877,7 @@ def _run_cox_with_imputation(
         if iteration == max_iterations:
             break
 
-        step = np.linalg.solve(
-            secondary_derivative[np.ix_(estimable, estimable)],
-            primary_derivative[estimable],
-        )
+        step = np.linalg.solve(information_all[np.ix_(estimable, estimable)], score[estimable])
         delta = float(np.max(np.abs(step)))
         if not math.isfinite(delta):
             return _cox_without_model(
@@ -1021,13 +888,13 @@ def _run_cox_with_imputation(
                 n_observations=n_observations,
                 n_events=n_events,
             )
-        beta[estimable] = beta[estimable] - step
+        beta[estimable] = beta[estimable] + step
 
     # 4. Inference at the returned beta, for the estimable terms only;
     #    non-estimable terms get no SE, z or p (R reports NA). Full
     #    precision throughout; rounding is a presentation choice. 95% Wald
     #    limits use the exact normal quantile, as R does.
-    information = -secondary_derivative[np.ix_(estimable, estimable)]
+    information = information_all[np.ix_(estimable, estimable)]
     s_errors = np.full(n_covs, np.nan)
     s_errors[estimable] = np.sqrt(np.diag(np.linalg.inv(information)))
     coef = np.where(estimable, beta, np.nan)
@@ -1051,12 +918,6 @@ def _run_cox_with_imputation(
     beta_estimable = beta[estimable]
     wald_statistic = float(beta_estimable @ information @ beta_estimable)
     overall_p_value = float(chi2.sf(wald_statistic, n_estimable))
-    log_likelihood = _compute_log_likelihood(
-        z_sum=z_sum,
-        beta=beta,
-        summed_agg1=summed_agg1,
-        aggregated_time_events=aggregated_time_events,
-    )
     aic = float(-2.0 * log_likelihood + 2.0 * n_estimable)
 
     warnings_: List[str] = [
@@ -1791,22 +1652,10 @@ METHOD_REGISTRY = MethodRegistry(
             handler=impute_and_train_sklearn_linear_handler,
         ),
         MethodSpec(
-            name="cox_get_unique_event_times_imputed",
-            input_model=CoxGetUniqueEventTimesImputedInput,
-            output_model=CoxGetUniqueEventTimesImputedOutput,
-            handler=cox_get_unique_event_times_imputed_handler,
-        ),
-        MethodSpec(
-            name="cox_compute_summed_z_imputed",
-            input_model=CoxComputeSummedZImputedInput,
-            output_model=CoxComputeSummedZImputedOutput,
-            handler=cox_compute_summed_z_imputed_handler,
-        ),
-        MethodSpec(
-            name="cox_perform_iteration_imputed",
-            input_model=CoxPerformIterationImputedInput,
-            output_model=CoxPerformIterationImputedOutput,
-            handler=cox_perform_iteration_imputed_handler,
+            name="cox_stratum_derivatives_imputed",
+            input_model=CoxStratumDerivativesImputedInput,
+            output_model=CoxStratumDerivativesImputedOutput,
+            handler=cox_stratum_derivatives_imputed_handler,
         ),
         MethodSpec(
             name="km_get_unique_event_times_imputed",

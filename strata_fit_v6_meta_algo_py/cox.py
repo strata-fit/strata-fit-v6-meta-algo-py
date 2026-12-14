@@ -1,3 +1,26 @@
+"""Centre-stratified Cox proportional-hazards model: the node-side computation.
+
+Model (Breslow ties). Every stratum s has its own, unspecified baseline
+hazard; all strata share the coefficients beta:
+
+    h(t | x, s) = h0_s(t) * exp(x' beta)
+
+The partial likelihood compares a patient who has an event only with the
+patients of the SAME stratum who are still at risk. It is therefore a sum of
+per-stratum terms, and so are its derivatives:
+
+    loglik(beta) = sum_s loglik_s(beta)
+    score(beta)  = sum_s score_s(beta)            (gradient)
+    info(beta)   = sum_s info_s(beta)             (minus the Hessian)
+
+STRATUM = NODE. Each node is one data provider, assumed to hold exactly one
+centre, and its whole analysis population is one stratum. A node computes
+(loglik, score, info) of its stratum at the beta chosen by the central step,
+and the central step adds the node results and takes a Newton step. No
+per-event-time quantities leave the node. See docs/cox-stratified.md for the
+derivation and for what happens when a node holds several centres.
+"""
+
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -11,41 +34,12 @@ from v6_federated_core import MethodContext
 from .log import info, warn
 
 
-class GetUniqueEventTimesInput(BaseModel):
-    time_col: str
-    outcome_col: str
-    expl_vars: List[str] = Field(min_length=1)
-    minimum_events: int = 10
-
-
-class GetUniqueEventTimesOutput(BaseModel):
-    times: Optional[Dict[str, Dict[Any, Any]]] = None
-    n_observations: Optional[int] = None
-    n_threshold_not_met: Optional[int] = None
-
-
-class ComputeSummedZInput(BaseModel):
-    time_col: str
-    outcome_col: str
-    expl_vars: List[str] = Field(min_length=1)
-
-
-class ComputeSummedZOutput(BaseModel):
-    sum: Dict[str, float]
-
-
-class PerformIterationInput(BaseModel):
+class StratumDerivativesInput(BaseModel):
     time_col: str
     outcome_col: str
     expl_vars: List[str] = Field(min_length=1)
     beta: List[float]
-    unique_time_events: List[float]
-
-
-class PerformIterationOutput(BaseModel):
-    agg1: List[float]
-    agg2: Dict[str, Dict[Any, float]]
-    agg3: List[List[List[float]]]
+    minimum_events: int = 10
 
 
 def _get_dataframe(context: MethodContext) -> pd.DataFrame:
@@ -59,45 +53,62 @@ def analysis_rows(df: pd.DataFrame, time_col: str, outcome_col: str, expl_vars: 
     """The Cox analysis population on this node.
 
     Rows with a time, an outcome and every covariate (complete cases, as R's
-    default ``na.omit``). The event counts, the summed event covariates and
-    the risk sets are all computed from exactly these rows, so numerator and
-    denominator of the partial likelihood describe the same patients.
+    default ``na.omit``). The event count, the log-likelihood and its
+    derivatives are all computed from exactly these rows.
     """
     return df.dropna(subset=[time_col, outcome_col, *expl_vars])
 
 
-def compute_derivatives(
-    summed_agg1: np.ndarray,
-    summed_agg2: np.ndarray,
-    summed_agg3: np.ndarray,
-    aggregated_time_events: pd.DataFrame,
-    z_sum: pd.Series | np.ndarray | List[float],
-) -> tuple[np.ndarray, np.ndarray]:
-    if isinstance(z_sum, pd.Series):
-        z_sum_vec = z_sum.to_numpy(dtype=float)
-    else:
-        z_sum_vec = np.asarray(z_sum, dtype=float)
+def stratum_derivatives(
+    time: np.ndarray, event: np.ndarray, X: np.ndarray, beta: np.ndarray
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Breslow partial log-likelihood, score and information of ONE stratum.
 
-    n_covariates = z_sum_vec.shape[0]
-    tot_p1 = np.zeros(n_covariates, dtype=float)
-    tot_p2 = np.zeros((n_covariates, n_covariates), dtype=float)
+    With tau_j the distinct event times of the stratum, d_j the number of
+    events at tau_j and the risk set R_j = {i : time_i >= tau_j}:
 
-    for index, row in aggregated_time_events.iterrows():
-        denom = float(summed_agg1[index])
-        if denom <= 0.0:
-            continue
-        freq = float(row["freq"])
-        s1 = freq * (summed_agg2[index] / denom)
-        first_part = summed_agg3[index] / denom
-        numerator = np.outer(summed_agg2[index], summed_agg2[index])
-        second_part = numerator / (denom * denom)
-        s2 = freq * (first_part - second_part)
-        tot_p1 += s1
-        tot_p2 += s2
+        S0_j = sum_{i in R_j} w_i,   S1_j = sum_{i in R_j} w_i x_i,   w_i = exp(x_i' beta)
+        xbar_j = S1_j / S0_j                      (risk-set mean of x)
 
-    primary_derivative = z_sum_vec - tot_p1
-    secondary_derivative = -tot_p2
-    return primary_derivative, secondary_derivative
+        loglik = sum_{events} x_i' beta  -  sum_j d_j log S0_j
+        score  = sum_{events} x_i        -  sum_j d_j xbar_j
+        info   = sum_j d_j [ S2_j / S0_j - xbar_j xbar_j' ],  S2_j = sum_{i in R_j} w_i x_i x_i'
+
+    The first part of ``info`` is evaluated per patient instead of per event
+    time (same sum, regrouped), which avoids storing S2_j:
+
+        sum_j d_j S2_j / S0_j = sum_i w_i H_i x_i x_i',   H_i = sum_{j: tau_j <= time_i} d_j / S0_j
+
+    X is centred on the stratum mean first. A shift that is common to the
+    whole stratum cancels exactly from loglik, score and info (it multiplies
+    every w_i by the same factor); centring only improves floating-point
+    accuracy, as in R ``coxph``. A stratum without events contributes zeros.
+    """
+    n_covariates = X.shape[1]
+    is_event = event == 1
+    if not is_event.any():
+        return 0.0, np.zeros(n_covariates), np.zeros((n_covariates, n_covariates))
+
+    X = X - X.mean(axis=0)
+    eta = X @ beta
+    w = np.exp(eta)
+
+    event_times, d = np.unique(time[is_event], return_counts=True)
+    order = np.argsort(time, kind="stable")
+    sorted_time = time[order]
+    # Suffix sums over rows sorted by time: entry k sums rows k, k+1, ... (time >= sorted_time[k]).
+    S0_suffix = np.cumsum(w[order][::-1])[::-1]
+    S1_suffix = np.cumsum((w[:, None] * X)[order][::-1], axis=0)[::-1]
+    first_at_risk = np.searchsorted(sorted_time, event_times, side="left")
+    S0 = S0_suffix[first_at_risk]
+    xbar = S1_suffix[first_at_risk] / S0[:, None]
+
+    loglik = float(eta[is_event].sum() - d @ np.log(S0))
+    score = X[is_event].sum(axis=0) - d @ xbar
+    cumulative = np.concatenate([[0.0], np.cumsum(d / S0)])
+    H = cumulative[np.searchsorted(event_times, time, side="right")]
+    information = (X * (w * H)[:, None]).T @ X - (xbar * d[:, None]).T @ xbar
+    return loglik, score, information
 
 
 ALIASING_TOLERANCE = 1e-9
@@ -106,13 +117,16 @@ ALIASING_TOLERANCE = 1e-9
 def find_non_estimable_terms(information: np.ndarray) -> List[int]:
     """Return the indices of Cox terms that cannot be estimated.
 
-    ``information`` is the pooled observed information matrix (minus the
-    Hessian of the partial log-likelihood). Terms are examined in order, as R
-    ``coxph`` does: a term is non-estimable when the information left after
-    removing what the earlier estimable terms explain (the Schur-complement
-    pivot) is zero relative to its own information. This covers a constant
-    covariate, an exact linear combination of other covariates, and category
-    dummies whose reference group is empty.
+    ``information`` is the summed (over strata) information matrix, minus
+    the Hessian of the partial log-likelihood. Terms are examined in order,
+    as R ``coxph`` does: a term is non-estimable when the information left
+    after removing what the earlier estimable terms explain (the
+    Schur-complement pivot) is zero relative to its own information. This
+    covers a constant covariate, an exact linear combination of other
+    covariates, category dummies whose reference group is empty, and, under
+    stratification, a covariate that is constant within every stratum (for
+    example a centre-level characteristic): it varies only between strata,
+    and between-stratum contrasts do not enter the stratified likelihood.
 
     The check is exact at any beta: v' I(beta) v is a positively weighted sum,
     over event times, of the risk-set variance of v'x, so it is zero exactly
@@ -135,95 +149,37 @@ def find_non_estimable_terms(information: np.ndarray) -> List[int]:
     return aliased
 
 
-def get_unique_event_times_handler(
-    data: GetUniqueEventTimesInput,
+def stratum_derivatives_handler(
+    data: StratumDerivativesInput,
     context: Optional[MethodContext] = None,
 ) -> Dict[str, Any]:
+    """This node's stratum: sizes, and loglik, score and information at ``beta``.
+
+    The small-node rule is unchanged (decision M-10): a node with at most
+    ``minimum_events`` analysable ROWS (not events) reports itself and sends
+    nothing else.
+    """
     if context is None:
-        raise RuntimeError("Method context is required for get_unique_event_times")
+        raise RuntimeError("Method context is required for stratum_derivatives")
 
     df = analysis_rows(_get_dataframe(context), data.time_col, data.outcome_col, data.expl_vars)
-    client = context.meta.get("client")
-
-    info("Computing unique event times")
-    # Small-node rule unchanged (rows, not events; decision M-10), but now
-    # counted on the analysis population.
     if len(df.index) <= int(data.minimum_events):
-        org_id = getattr(client, "organization_id", -1)
+        org_id = getattr(context.meta.get("client"), "organization_id", -1)
         warn("Sub-task skipped because the number of samples is too small")
         return {"n_threshold_not_met": int(org_id)}
 
-    times = df[df[data.outcome_col] == 1].groupby(data.time_col, as_index=False).count()
-    times = times.sort_values(by=data.time_col)[[data.time_col, data.outcome_col]]
-    times["freq"] = times[data.outcome_col]
-    times = times.drop(columns=data.outcome_col)
-    return {"times": times.to_dict(), "n_observations": int(len(df.index))}
-
-
-def compute_summed_z_handler(
-    data: ComputeSummedZInput,
-    context: Optional[MethodContext] = None,
-) -> Dict[str, Any]:
-    if context is None:
-        raise RuntimeError("Method context is required for compute_summed_z")
-
-    df = analysis_rows(_get_dataframe(context), data.time_col, data.outcome_col, data.expl_vars)
-    info("Computing summed z statistics")
-    z_sum = df[df[data.outcome_col] == 1][data.expl_vars].sum().astype(float).to_dict()
-    return {"sum": z_sum}
-
-
-def perform_iteration_handler(
-    data: PerformIterationInput,
-    context: Optional[MethodContext] = None,
-) -> Dict[str, Any]:
-    if context is None:
-        raise RuntimeError("Method context is required for perform_iteration")
-
-    df = _get_dataframe(context)
-    info("Computing aggregates for the derivation of the partial likelihood")
-
-    beta = np.asarray(data.beta, dtype=float)
-    working = analysis_rows(df, data.time_col, data.outcome_col, data.expl_vars)
-    X = working[data.expl_vars].to_numpy(dtype=float)
-    times = working[data.time_col].to_numpy(dtype=float)
-
-    if X.shape[0] == 0:
-        zeros = np.zeros((len(data.unique_time_events), len(data.expl_vars)))
-        return {
-            "agg1": [0.0] * len(data.unique_time_events),
-            "agg2": pd.DataFrame(zeros, columns=data.expl_vars).to_dict(),
-            "agg3": [
-                np.zeros((len(data.expl_vars), len(data.expl_vars))).tolist()
-                for _ in data.unique_time_events
-            ],
-        }
-
-    exp_xb = np.exp(X @ beta)
-    agg1: List[float] = []
-    agg2_rows: List[np.ndarray] = []
-    agg3: List[np.ndarray] = []
-    n_covariates = len(data.expl_vars)
-
-    for unique_time in data.unique_time_events:
-        mask = times >= float(unique_time)
-        if not np.any(mask):
-            agg1.append(0.0)
-            agg2_rows.append(np.zeros(n_covariates, dtype=float))
-            agg3.append(np.zeros((n_covariates, n_covariates), dtype=float))
-            continue
-
-        Xi = X[mask]
-        exp_i = exp_xb[mask]
-        weighted = Xi * exp_i[:, None]
-
-        agg1.append(float(exp_i.sum()))
-        agg2_rows.append(weighted.sum(axis=0))
-        agg3.append(Xi.T @ weighted)
-
-    agg2_df = pd.DataFrame(agg2_rows, columns=data.expl_vars)
+    info("Computing the stratum partial log-likelihood and its derivatives")
+    event = df[data.outcome_col].to_numpy(dtype=float)
+    loglik, score, information = stratum_derivatives(
+        time=df[data.time_col].to_numpy(dtype=float),
+        event=event,
+        X=df[data.expl_vars].to_numpy(dtype=float),
+        beta=np.asarray(data.beta, dtype=float),
+    )
     return {
-        "agg1": agg1,
-        "agg2": agg2_df.to_dict(),
-        "agg3": [matrix.tolist() for matrix in agg3],
+        "n_observations": int(len(df.index)),
+        "n_events": int((event == 1).sum()),
+        "log_likelihood": loglik,
+        "score": score.tolist(),
+        "information": information.tolist(),
     }

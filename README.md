@@ -82,9 +82,7 @@ Pure-Python local execution is available through `run_local_meta_algorithm(...)`
 
 - `imputation_compute_partial`
 - `impute_and_train_sklearn_linear`
-- `cox_get_unique_event_times_imputed`
-- `cox_compute_summed_z_imputed`
-- `cox_perform_iteration_imputed`
+- `cox_stratum_derivatives_imputed` (centre-stratified Cox, one stratum per node; see `docs/cox-stratified.md`)
 - `km_get_unique_event_times_imputed`
 - `km_get_event_table_imputed`
 
